@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { getRetentionDefaults, fetchCaregivers, retentionCacheKey } from '../server/axiscare.mjs';
 import { createHandler } from '../server/api-core.mjs';
 const env = { APP_ACCESS_CODE: 'a-long-test-team-code', SESSION_SECRET: 'a-long-test-secret-at-least-32-characters', AXISCARE_SITE_NUMBER: '12345', AXISCARE_API_TOKEN: 'test-token-not-a-real-secret' };
-const row = { id: 1, hireDate: '2024-01-16', terminationDate: null, status: { active: false, label: 'Inactive' }, firstName: 'DO_NOT_STORE_THIS_NAME' };
+const row = { id: 1, hireDate: '2024-01-16', terminationDate: null, status: { active: false, label: 'Inactive' }, referredBy: { name: 'Indeed', type: 'Recruitment channel' }, firstName: 'DO_NOT_STORE_THIS_NAME' };
 const response = (rows, nextPage = null) => new Response(JSON.stringify({ success: true, results: { caregivers: rows, nextPage }, errors: [] }), { status: 200 });
 function memoryStore() {
   const records = new Map(); let sequence = 0;
@@ -20,6 +20,7 @@ test('AxisCare reads every page without a status filter and immediately strips u
   assert.ok(!calls[0].url.includes('statuses')); assert.equal(calls[0].options.redirect, 'error');
   assert.equal(calls[0].options.headers.Authorization, 'Bearer ' + env.AXISCARE_API_TOKEN);
   assert.equal(rows[0].firstName, undefined); assert.equal(rows[0].status.active, undefined);
+  assert.deepEqual(rows[0].referredBy, { name: 'Indeed', type: 'Recruitment channel' });
 });
 test('untrusted pagination can never forward the token to another host', async () => {
   let calls = 0;
@@ -45,15 +46,26 @@ test('API credentials are optional and completed months are enforced', async () 
   await assert.rejects(getRetentionDefaults({ store, env, month: '2024-13' }), /completed reporting month/);
   await assert.rejects(getRetentionDefaults({ store, env, month: '2099-01' }), /completed reporting month/);
 });
+test('monthly referral defaults use the same paginated roster and bypass the old cache format', async () => {
+  const store = memoryStore(); let calls = 0;
+  await store.setJSON(retentionCacheKey(env, '2024-04'), { method: 'formal-termination-v1', calculatedAt: new Date().toISOString(), metrics: {} });
+  const args = { store, env, month: '2024-04', fetchImpl: async () => { calls++; return calls === 1 ? response([{ ...row, hireDate: '2024-04-01' }], '/api/caregivers?startAfterId=1') : response([{ ...row, id: 2, hireDate: '2024-04-30', referredBy: null, status: { label: 'Terminated' }, terminationDate: '2024-05-01' }]); } };
+  const result = await getRetentionDefaults(args);
+  assert.equal(calls, 2); assert.equal(result.payloadVersion, 2); assert.equal(result.hiring.totalHired, 2);
+  assert.deepEqual(result.hiring.sources, [{ name: 'Indeed', count: 1 }, { name: 'Not recorded', count: 1 }]);
+  assert.equal((await getRetentionDefaults(args)).cached, true); assert.equal(calls, 2);
+});
 test('the authenticated monthly endpoint and saved counts preserve calculation provenance', async () => {
-  const store = memoryStore(), handler = createHandler({ getStore: () => store, env, fetchImpl: async () => response([row]) });
+  const store = memoryStore(), handler = createHandler({ getStore: () => store, env, fetchImpl: async () => response([row, { ...row, id: 2, hireDate: '2024-04-10' }]) });
   const request = (path, method = 'GET', body, cookie = '') => new Request('https://care.example/api/' + path, { method, headers: { 'Content-Type': 'application/json', Origin: 'https://care.example', Cookie: cookie }, body: body ? JSON.stringify(body) : undefined });
   assert.equal((await handler(request('retention?month=2024-04'))).status, 401);
   const cookie = (await handler(request('session', 'POST', { code: env.APP_ACCESS_CODE }))).headers.get('set-cookie').split(';')[0];
   const defaultsResponse = await handler(request('retention?month=2024-04', 'GET', undefined, cookie)); assert.equal(defaultsResponse.status, 200);
   assert.ok(store.records.has(retentionCacheKey(env, '2024-04')));
-  const entry = { roleId: 'recruiting', cadence: 'monthly', start: '2024-04-01', notes: '', values: { 'retention-90': { numerator: 1, denominator: 1 }, 'monthly-retention': { numerator: 0, denominator: 1 } } };
+  const entry = { roleId: 'recruiting', cadence: 'monthly', start: '2024-04-01', notes: '', values: { 'retention-90': { numerator: 1, denominator: 1 }, 'monthly-retention': { numerator: 0, denominator: 1 }, hired: { value: 1 }, sources: { sources: [{ name: 'Indeed', count: 1 }] } } };
   const saved = await (await handler(request('entry', 'PUT', { entry }, cookie))).json();
   assert.equal(saved.entry.retentionSources['retention-90'].source, 'AxisCare'); assert.equal(saved.entry.retentionSources['monthly-retention'].source, 'Manual entry');
+  assert.equal(saved.entry.retentionSources.hired.source, 'AxisCare'); assert.equal(saved.entry.retentionSources.sources.source, 'AxisCare');
+  assert.deepEqual(saved.entry.values.sources, { sources: [{ name: 'Indeed', count: 1 }] });
   const state = await (await handler(request('state', 'GET', undefined, cookie))).json(); assert.equal(state.integrations.axisCareRetention, true); assert.equal(Object.keys(state.entries).length, 1); assert.ok(!JSON.stringify(state).includes(env.AXISCARE_API_TOKEN));
 });

@@ -1,11 +1,11 @@
-import { calculateMonthlyRetention, monthEnd, monthStart, today, validCalendarDate } from '../public/domain.js';
+import { calculateRecruitingDefaults, monthEnd, monthStart, today, validCalendarDate } from '../public/domain.js';
 export class AxisCareError extends Error {
   constructor(message, status = 502) { super(message); this.status = status; }
 }
 export function axisCareConfigured(env) {
   return /^\d{1,12}$/.test(env.AXISCARE_SITE_NUMBER || '') && Boolean(env.AXISCARE_API_TOKEN?.trim());
 }
-export const retentionCacheKey = (env, month) => `retention-defaults/formal-v1/${env.AXISCARE_SITE_NUMBER}/${env.AXISCARE_API_VERSION || '2026-02-06'}/${month}`;
+export const retentionCacheKey = (env, month) => `retention-defaults/with-sources-v2/${env.AXISCARE_SITE_NUMBER}/${env.AXISCARE_API_VERSION || '2026-02-06'}/${month}`;
 export async function fetchCaregivers(env, fetchImpl = fetch) {
   const origin = `https://${env.AXISCARE_SITE_NUMBER}.axiscare.com`;
   let next = new URL('/api/caregivers?limit=100', origin);
@@ -24,10 +24,11 @@ export async function fetchCaregivers(env, fetchImpl = fetch) {
     let body;
     try { body = await res.json(); } catch { throw new AxisCareError('AxisCare returned an unreadable response. No defaults were applied.'); }
     if (body.success !== true || body.errors?.length || !Array.isArray(body.results?.caregivers)) throw new AxisCareError('AxisCare returned incomplete caregiver data. No defaults were applied.');
-    // Minimize immediately: never persist or return names, contact details, or payroll data.
+    // Keep employment dates and the requested referral label; omit hire names,
+    // contact details, and payroll data. Only aggregate labels/counts are cached.
     for (const c of body.results.caregivers) {
       if (c?.id == null || typeof c !== 'object') throw new AxisCareError('AxisCare returned a caregiver without an identifier. No defaults were applied.');
-      caregivers.push({ id: c.id, hireDate: c.hireDate, terminationDate: c.terminationDate, status: { label: c.status?.label } });
+      caregivers.push({ id: c.id, hireDate: c.hireDate, terminationDate: c.terminationDate, status: { label: c.status?.label }, referredBy: c.referredBy ? { name: c.referredBy.name, type: c.referredBy.type } : null });
     }
     const following = body.results.nextPage;
     if (following !== null && typeof following !== 'string') throw new AxisCareError('AxisCare pagination was incomplete. No partial defaults were applied.');
@@ -41,10 +42,10 @@ export async function getRetentionDefaults({ store, env, month, refresh = false,
   if (!axisCareConfigured(env)) return { configured: false, message: 'Automatic retention is not connected. Set AXISCARE_SITE_NUMBER and AXISCARE_API_TOKEN in Netlify, then redeploy. You can still enter counts manually.' };
   const key = retentionCacheKey(env, month), existing = await store.getWithMetadata(key, { type: 'json' });
   const cached = existing?.data;
-  if (!refresh && cached?.method === 'formal-termination-v1' && Number.isFinite(Date.parse(cached.calculatedAt)) && Date.now() - Date.parse(cached.calculatedAt) < 6 * 60 * 60 * 1000 && Date.parse(cached.calculatedAt) <= Date.now()) return { ...cached, cached: true };
+  if (!refresh && cached?.payloadVersion === 2 && cached.hiring && cached.method === 'formal-termination-v1' && Number.isFinite(Date.parse(cached.calculatedAt)) && Date.now() - Date.parse(cached.calculatedAt) < 6 * 60 * 60 * 1000 && Date.parse(cached.calculatedAt) <= Date.now()) return { ...cached, cached: true };
   const caregivers = await fetchCaregivers(env, fetchImpl);
   let calculation;
-  try { calculation = calculateMonthlyRetention(caregivers, month); } catch { throw new AxisCareError('AxisCare contains conflicting employment dates. Review rehire records or enter retention counts manually.'); }
+  try { calculation = calculateRecruitingDefaults(caregivers, month); } catch { throw new AxisCareError('AxisCare contains conflicting employment dates. Review rehire records or enter counts manually.'); }
   const result = { ...calculation, configured: true, source: 'AxisCare', calculatedAt: new Date().toISOString() };
   await store.setJSON(key, result); // Aggregate-only disposable cache, not a reporting record.
   return { ...result, cached: false };

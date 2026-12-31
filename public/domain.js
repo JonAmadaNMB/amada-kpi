@@ -54,6 +54,8 @@ function metric(id, roleId, name, cadence, unit, target, extra = {}) {
   return { id, roleId, name, cadence, unit, goal: target, kind: 'number', aggregation: 'sum', active: true, description: '', ...extra };
 }
 export const RETENTION_IDS = ['monthly-retention', 'retention-30', 'retention-60', 'retention-90', 'retention-180', 'retention-365'];
+export const MAX_SOURCE_CHANNELS = 200;
+export const MAX_SOURCE_NAME_LENGTH = 200;
 export function monthlyRetentionMetric() {
   return metric('monthly-retention', 'recruiting', 'Monthly workforce retention', 'monthly', 'percent', goal(), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Beginning-of-month caregivers retained through month-end', denominatorLabel: 'Caregivers employed before the month began', description: 'Formal termination dates only. Tracks the beginning workforce through month-end; excludes new hires during this month. No goal is set yet.' });
 }
@@ -89,7 +91,7 @@ export function defaultConfig() {
     metric('hired', 'recruiting', 'Caregivers hired', 'monthly', 'count', goal(16)),
     monthlyRetentionMetric(),
     ...[['30', 50], ['60', 45], ['90', 20], ['180', 15], ['365', 13]].map(([days, target]) => metric(`retention-${days}`, 'recruiting', days === '90' ? '90-day retention' : days === '180' ? '180-day retention' : days === '365' ? '1-year retention' : `${days}-day retention`, 'monthly', 'percent', goal(target), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Caregivers retained through the milestone', denominatorLabel: 'Hires eligible for this milestone', description: 'Hires whose milestone falls in this reporting month. Formal termination dates determine retention; inactive status does not reduce it.' })),
-    metric('sources', 'recruiting', 'Source of hire', 'monthly', 'count', goal(), { kind: 'sources', description: 'Hires by recruitment channel. These should reconcile to caregivers hired. Conversion or ROI needs applicant and cost data, which are not collected here.' }),
+    metric('sources', 'recruiting', 'Source of hire', 'monthly', 'count', goal(), { kind: 'sources', description: 'AxisCare referral sources for caregivers hired during this month, including later departures. Counts by source reconcile to total hires. Missing sources appear as Not recorded. Conversion or ROI also needs applicant and cost data.' }),
     metric('engagement', 'recruiting', 'Contacts & engagement', 'weekly', 'count', goal(30), { description: 'Weekly by default; adjust the cadence in Administration if needed.' }),
     metric('time-to-hire', 'recruiting', 'Average time to hire', 'monthly', 'days', goal(null, 10), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total days to hire across hires', denominatorLabel: 'Number of completed hires' }),
     metric('placement', 'recruiting', 'Placement after orientation', 'monthly', 'percent', goal(98), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Caregivers placed with a client', denominatorLabel: 'Caregivers completing orientation' }),
@@ -219,6 +221,54 @@ export function retentionPrefill(current, touched, calculated) {
   if (!calculated || calculated.blocked || touched || current.numerator !== '' || current.denominator !== '') return null;
   return { numerator: calculated.numerator, denominator: calculated.denominator };
 }
+export function normalizeSourceName(name) { return typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : ''; }
+export function referralSourceLabel(referral) {
+  return normalizeSourceName(referral?.name) || normalizeSourceName(referral?.type) || 'Not recorded';
+}
+export function calculateMonthlyHiring(caregivers, month) {
+  const start = month.length === 7 ? month + '-01' : month;
+  if (!validCalendarDate(start) || monthStart(start) !== start) throw Error('Invalid hiring reporting month.');
+  const end = monthEnd(start), seen = new Map(), channels = new Map();
+  const issues = { missingHireDates: 0, invalidHireDates: 0, conflictingRecords: 0, duplicateRows: 0, missingReferralSources: 0, typeOnlySources: 0, overlongSourceNames: 0 };
+  let totalHired = 0;
+  for (const c of caregivers) {
+    const id = String(c.id ?? '');
+    if (!id) throw Error('Caregiver records need an ID to prevent duplicate hire counts.');
+    const label = referralSourceLabel(c.referredBy), signature = JSON.stringify([c.hireDate ?? null, label.toLocaleLowerCase('en-US')]);
+    if (seen.has(id)) { issues.duplicateRows++; if (seen.get(id) !== signature) issues.conflictingRecords++; continue; }
+    seen.set(id, signature);
+    if (!c.hireDate) { issues.missingHireDates++; continue; }
+    if (!validCalendarDate(c.hireDate)) { issues.invalidHireDates++; continue; }
+    if (c.hireDate < start || c.hireDate > end) continue;
+    totalHired++;
+    if (!normalizeSourceName(c.referredBy?.name)) {
+      if (normalizeSourceName(c.referredBy?.type)) issues.typeOnlySources++;
+      else issues.missingReferralSources++;
+    }
+    if (label.length > MAX_SOURCE_NAME_LENGTH) issues.overlongSourceNames++;
+    const key = label.toLocaleLowerCase('en-US');
+    if (!channels.has(key)) channels.set(key, { name: label, count: 0 });
+    channels.get(key).count++;
+  }
+  const reasons = [];
+  if (issues.missingHireDates || issues.invalidHireDates) reasons.push('Some caregiver records need valid hire dates before all hires in this month can be identified.');
+  if (issues.conflictingRecords) reasons.push('Duplicate caregiver records have conflicting hire dates or referral sources.');
+  if (issues.overlongSourceNames) reasons.push(`Some referral source labels exceed ${MAX_SOURCE_NAME_LENGTH} characters and need review.`);
+  if (channels.size > MAX_SOURCE_CHANNELS) reasons.push(`More than ${MAX_SOURCE_CHANNELS} referral source labels need consolidation before applying defaults.`);
+  const sources = issues.overlongSourceNames || channels.size > MAX_SOURCE_CHANNELS ? [] : [...channels.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'en-US'));
+  return { totalHired, sources, sourceCount: channels.size, blocked: reasons.length > 0, reasons, issues };
+}
+export function calculateRecruitingDefaults(caregivers, month) {
+  return { ...calculateMonthlyRetention(caregivers, month), payloadVersion: 2, hiring: calculateMonthlyHiring(caregivers, month) };
+}
+export function sourceOfHirePrefill(rows, touched, calculated, saved = false) {
+  if (!calculated || calculated.blocked || touched || saved || rows.some(r => normalizeSourceName(r.name) !== '' || String(r.count ?? '') !== '')) return null;
+  return { sources: calculated.sources.map(row => ({ ...row })) };
+}
+export function sourceListsMatch(a, b) {
+  const normalized = list => list.map(row => [normalizeSourceName(row.name).toLocaleLowerCase('en-US'), row.count]).sort((x, y) => x[0].localeCompare(y[0]));
+  return JSON.stringify(normalized(a)) === JSON.stringify(normalized(b));
+}
 export function retentionSources(values, defaults) {
   if (!defaults?.configured) return {};
   const result = {};
@@ -226,6 +276,11 @@ export function retentionSources(values, defaults) {
     const c = defaults.metrics[id], cell = values[id];
     const matches = c && !c.blocked && c.numerator === cell.numerator && c.denominator === cell.denominator;
     result[id] = { source: matches ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: defaults.method };
+  }
+  for (const id of ['hired', 'sources']) if (values[id] && defaults.hiring) {
+    const hiring = defaults.hiring;
+    const matches = !hiring.blocked && (id === 'hired' ? values[id].value === hiring.totalHired : sourceListsMatch(values[id].sources, hiring.sources));
+    result[id] = { source: matches ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: 'hire-date-referrals-v1' };
   }
   return result;
 }
@@ -235,7 +290,7 @@ export function demoCaregivers() {
     const hired = addDays(shiftMonth(today(), i), 1 + n);
     const tenure = [null, 20, 45, 70, 110, 190, 390, null][n % 8];
     const term = tenure == null ? null : addDays(hired, tenure);
-    rows.push({ id: `sample-${i}-${n}`, hireDate: hired, terminationDate: term && term <= today() ? term : null, status: { active: n % 3 !== 0, label: n % 3 === 0 ? 'Inactive' : 'Active' } });
+    rows.push({ id: `sample-${i}-${n}`, hireDate: hired, terminationDate: term && term <= today() ? term : null, status: { active: n % 3 !== 0, label: n % 3 === 0 ? 'Inactive' : 'Active' }, referredBy: n === 15 ? null : { type: 'Recruitment channel', name: ['Indeed', 'Employee referral', 'SC Works', 'Hiring event'][n % 4] } });
   }
   return rows;
 }
@@ -280,11 +335,11 @@ export function validateEntry(entry, config, now = today()) {
     if (m.kind === 'number' && (!validNumber(cell.value) || (m.unit === 'count' && !Number.isInteger(cell.value)))) throw Error(`${m.name}: use a nonnegative ${m.unit === 'count' ? 'whole ' : ''}number.`);
     if (m.kind === 'ratio' && (!validNumber(cell.numerator) || !validNumber(cell.denominator) || (m.unit === 'percent' && (cell.numerator > cell.denominator || !Number.isInteger(cell.numerator) || !Number.isInteger(cell.denominator))))) throw Error(`${m.name}: check the numerator and denominator. Percentage counts must be whole, with the numerator no greater than the denominator.`);
     if (m.kind === 'sources') {
-      if (!Array.isArray(cell.sources) || cell.sources.length > 30) throw Error('Use at most 30 source channels.');
+      if (!Array.isArray(cell.sources) || cell.sources.length > MAX_SOURCE_CHANNELS) throw Error(`Use at most ${MAX_SOURCE_CHANNELS} source channels.`);
       const names = new Set();
       for (const row of cell.sources) {
-        if (typeof row.name !== 'string' || !row.name.trim() || row.name.length > 60 || !validNumber(row.count) || !Number.isInteger(row.count) || names.has(row.name.toLowerCase().trim())) throw Error('Source channels need unique names and nonnegative whole counts.');
-        names.add(row.name.toLowerCase().trim());
+        if (typeof row.name !== 'string' || !row.name.trim() || row.name.length > MAX_SOURCE_NAME_LENGTH || !validNumber(row.count) || !Number.isInteger(row.count) || names.has(normalizeSourceName(row.name).toLocaleLowerCase('en-US'))) throw Error('Source channels need unique names and nonnegative whole counts.');
+        names.add(normalizeSourceName(row.name).toLocaleLowerCase('en-US'));
       }
     }
   }
@@ -317,7 +372,10 @@ export function buildDemo() {
       goals[m.id] = structuredClone(m.goal);
     }
     if (cadence === 'monthly' && role.id === 'recruiting') {
-      for (const [id, cell] of Object.entries(calculateMonthlyRetention(caregivers, start).metrics)) values[id] = { numerator: cell.numerator, denominator: cell.denominator };
+      const defaults = calculateRecruitingDefaults(caregivers, start);
+      for (const [id, cell] of Object.entries(defaults.metrics)) values[id] = { numerator: cell.numerator, denominator: cell.denominator };
+      values.hired = { value: defaults.hiring.totalHired };
+      values.sources = { sources: defaults.hiring.sources };
     }
     if (Object.keys(values).length) entries[entryKey(role.id, cadence, start)] = { roleId: role.id, cadence, start, values, goals, notes: '', updatedAt: `${periodEnd(start, cadence)}T12:00:00Z`, revision: 'demo' };
   }

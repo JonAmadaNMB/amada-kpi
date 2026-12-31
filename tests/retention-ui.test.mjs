@@ -10,16 +10,26 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const defaults = (month, numerator = 3, denominator = 5) => ({ configured: true, source: 'AxisCare', month, method: 'formal-termination-v1', calculatedAt: new Date().toISOString(), issues: {}, metrics: Object.fromEntries(D.RETENTION_IDS.map(id => [id, { numerator, denominator, rate: numerator / denominator * 100, blocked: false }])) });
 async function fixture(fetchImpl) {
   const nodes = new Map(), fields = new Map(), listeners = new Map();
-  for (const id of D.RETENTION_IDS) for (const suffix of ['numerator', 'denominator']) fields.set(id + '__' + suffix, { value: '' });
+  const input = initial => { let value = String(initial); return { get value() { return value; }, set value(next) { value = String(next); } }; };
+  for (const id of D.RETENTION_IDS) for (const suffix of ['numerator', 'denominator']) fields.set(id + '__' + suffix, input(''));
+  fields.set('hired__value', input('')); fields.set('notes', input(''));
   const node = selector => { if (!nodes.has(selector)) nodes.set(selector, { innerHTML: '', value: '', textContent: '', isConnected: true, classList: { add() {}, remove() {} }, focus() {} }); return nodes.get(selector); };
-  node('#entry-form').elements = { namedItem: key => fields.get(key) ?? null };
-  const document = { querySelector: node, querySelectorAll: () => [], addEventListener: (type, fn) => listeners.set(type, fn), body: node('body'), activeElement: node('active') };
+  let sourceRows = [];
+  const setSourceRows = rows => { sourceRows = rows.map(row => { const name = input(row.name), count = input(row.count); return { querySelector: selector => selector.includes('"name"') ? name : count }; }); };
+  setSourceRows([{ name: '', count: '' }]);
+  const container = node('.source-rows[data-metric="sources"]');
+  const decode = value => value.replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  Object.defineProperty(container, 'innerHTML', { get: () => '', set: html => {
+    const rows = [...html.matchAll(/<div class="source-row">([\s\S]*?)<\/div>/g)].map(match => ({ name: decode(match[1].match(/data-source="name" value="([^"]*)"/)[1]), count: match[1].match(/data-source="count" value="([^"]*)"/)[1] })); setSourceRows(rows);
+  } });
+  node('#entry-form').elements = { namedItem: key => fields.get(key) ?? null, notes: fields.get('notes') };
+  const document = { querySelector: node, querySelectorAll: selector => selector === '.source-rows[data-metric="sources"] .source-row' ? sourceRows : [], addEventListener: (type, fn) => listeners.set(type, fn), body: node('body'), activeElement: node('active') };
   const context = vm.createContext({ D, BRAND_LOGO: '/amada-logo-placeholder.svg', document, localStorage: { getItem: () => null, setItem() {} }, URLSearchParams, location: { search: '?demo=1' }, crypto: webcrypto, structuredClone, console, fetch: fetchImpl, setTimeout: () => 0, clearTimeout() {}, window: { addEventListener() {} } });
   const app = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*;\n/gm, '');
-  vm.runInContext(app + '\nglobalThis.ui = { state, entryView, loadRetentionDefaults };', context);
+  vm.runInContext(app + '\nglobalThis.ui = { state, entryView, loadRetentionDefaults, getEntryDraft, currentSourceRows };', context);
   const ui = context.ui;
   Object.assign(ui.state, { demo: false, tab: 'entry', entryRole: 'recruiting', cadence: 'monthly', entryStart: '2024-04-01', dirty: false });
-  return { ui, node, fields, listeners };
+  return { ui, node, fields, listeners, setSourceRows };
 }
 test('monthly report prefill updates blank fields and preserves saved or partially entered counts', async () => {
   const f = await fixture(async () => new Response(JSON.stringify(defaults('2024-04'))));
@@ -66,4 +76,40 @@ test('a refresh completing during a save cannot release the save lock or alter t
   f.ui.state.busy = true;
   resolveFetch(new Response(JSON.stringify(defaults('2024-04')))); await pendingClick;
   assert.equal(f.ui.state.busy, true); assert.equal(f.fields.get('monthly-retention__numerator').value, '');
+});
+const withHiring = (month, rows = [{ name: 'Indeed', count: 2 }, { name: 'Not recorded', count: 1 }]) => ({ ...defaults(month), hiring: { totalHired: rows.reduce((n, r) => n + r.count, 0), sources: rows, sourceCount: rows.length, blocked: false, reasons: [], issues: { missingReferralSources: rows.find(r => r.name === 'Not recorded')?.count ?? 0, typeOnlySources: 0 } } });
+test('blank monthly hire and source fields prefill together and serialize all source counts', async () => {
+  const f = await fixture(async () => new Response(JSON.stringify(withHiring('2024-04'))));
+  f.ui.entryView(); await settle();
+  assert.equal(f.fields.get('hired__value').value, '3');
+  assert.equal(JSON.stringify(f.ui.currentSourceRows()), JSON.stringify([{ name: 'Indeed', count: '2' }, { name: 'Not recorded', count: '1' }]));
+  const entry = f.ui.getEntryDraft(); assert.equal(entry.values.hired.value, 3); assert.equal(entry.values.sources.sources.length, 2);
+  assert.doesNotThrow(() => D.validateEntry(entry, D.defaultConfig(), '2025-01-01'));
+});
+test('saved referral values and a saved zero-source report remain unchanged', async () => {
+  for (const sources of [[{ name: 'Manual channel', count: 9 }], []]) {
+    const f = await fixture(async () => new Response(JSON.stringify(withHiring('2024-04'))));
+    f.ui.state.data.entries['recruiting/monthly/2024-04-01'] = { values: { hired: { value: 9 }, sources: { sources } }, notes: '' };
+    f.fields.get('hired__value').value = '9'; f.setSourceRows(sources);
+    f.ui.entryView(); await settle();
+    assert.equal(f.fields.get('hired__value').value, '9'); assert.equal(f.ui.currentSourceRows().length, sources.length);
+    assert.match(f.node('#hiring-info-sources').innerHTML, /Use calculated value/);
+  }
+});
+test('typing a source during an API request preserves it; explicit reapply replaces only that field', async () => {
+  let resolveFetch;
+  const f = await fixture(() => new Promise(resolve => { resolveFetch = resolve; }));
+  f.ui.entryView(); f.setSourceRows([{ name: 'Manual channel', count: '7' }]);
+  f.listeners.get('input')({ target: { closest: selector => selector === '#entry-form' ? f.node('#entry-form') : { dataset: { kpi: 'sources' } } } });
+  resolveFetch(new Response(JSON.stringify(withHiring('2024-04')))); await settle();
+  assert.equal(f.ui.currentSourceRows()[0].name, 'Manual channel');
+  const button = { dataset: { action: 'use-hiring', value: 'sources' } };
+  await f.listeners.get('click')({ target: { closest: () => button } });
+  assert.equal(f.ui.currentSourceRows()[0].name, 'Indeed'); assert.equal(f.fields.get('hired__value').value, '3');
+});
+test('a month with no hires saves an explicit empty source list and zero hires', async () => {
+  const f = await fixture(async () => new Response(JSON.stringify(withHiring('2024-04', []))));
+  f.ui.entryView(); await settle();
+  const entry = f.ui.getEntryDraft(); assert.equal(entry.values.hired.value, 0); assert.equal(entry.values.sources.sources.length, 0);
+  assert.doesNotThrow(() => D.validateEntry(entry, D.defaultConfig(), '2025-01-01'));
 });
