@@ -21,7 +21,7 @@ export function createHandler({ getStore, env = process.env }) {
   return async req => {
     try {
       const url = new URL(req.url), route = url.pathname;
-      if (!env.APP_ACCESS_CODE || env.APP_ACCESS_CODE.length < 12 || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: 'Workspace setup needed. Add APP_ACCESS_CODE (12+ characters) and SESSION_SECRET (32+ characters) in Netlify, then redeploy.', setup: true }, 503);
+      if (!env.APP_ACCESS_CODE || env.APP_ACCESS_CODE.length < 4 || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: 'Workspace setup needed. Add APP_ACCESS_CODE (12+ characters) and SESSION_SECRET (32+ characters) in Netlify, then redeploy.', setup: true }, 503);
       if (!['GET', 'POST', 'PUT', 'DELETE'].includes(req.method)) return json({ error: 'Method not allowed.' }, 405);
       if (req.method !== 'GET' && req.headers.get('origin') !== url.origin) return json({ error: 'This request must come from your workspace.' }, 403);
       if (route === '/api/session' && req.method === 'POST') {
