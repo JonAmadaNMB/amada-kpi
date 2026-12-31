@@ -1,0 +1,51 @@
+import { calculateMonthlyRetention, monthEnd, monthStart, today, validCalendarDate } from '../public/domain.js';
+export class AxisCareError extends Error {
+  constructor(message, status = 502) { super(message); this.status = status; }
+}
+export function axisCareConfigured(env) {
+  return /^\d{1,12}$/.test(env.AXISCARE_SITE_NUMBER || '') && Boolean(env.AXISCARE_API_TOKEN?.trim());
+}
+export const retentionCacheKey = (env, month) => `retention-defaults/formal-v1/${env.AXISCARE_SITE_NUMBER}/${env.AXISCARE_API_VERSION || '2026-02-06'}/${month}`;
+export async function fetchCaregivers(env, fetchImpl = fetch) {
+  const origin = `https://${env.AXISCARE_SITE_NUMBER}.axiscare.com`;
+  let next = new URL('/api/caregivers?limit=100', origin);
+  const visited = new Set(), caregivers = [], deadline = Date.now() + 40000;
+  for (let page = 0; next; page++) {
+    if (page >= 100 || Date.now() > deadline) throw new AxisCareError('AxisCare returned too much data for one request. No partial defaults were applied.');
+    if (next.origin !== origin || next.pathname !== '/api/caregivers' || next.username || next.password || next.searchParams.has('statuses') || next.searchParams.has('requestedSensitiveFields')) throw new AxisCareError('AxisCare returned an unexpected pagination URL. No partial defaults were applied.');
+    if (visited.has(next.href)) throw new AxisCareError('AxisCare pagination repeated a page. No partial defaults were applied.');
+    visited.add(next.href);
+    let res;
+    try {
+      res = await fetchImpl(next.href, { headers: { Accept: 'application/json', Authorization: `Bearer ${env.AXISCARE_API_TOKEN.trim()}`, 'X-AxisCare-Api-Version': env.AXISCARE_API_VERSION || '2026-02-06' }, redirect: 'error', signal: AbortSignal.timeout(Math.min(8000, Math.max(1, deadline - Date.now()))) });
+    } catch { throw new AxisCareError('AxisCare could not be reached. Your report has not changed. Try again or enter the counts manually.'); }
+    if (res.status === 401 || res.status === 403) throw new AxisCareError('AxisCare denied access. Check the API token and Caregivers Read permission in Netlify.', 502);
+    if (res.status !== 200) throw new AxisCareError('AxisCare did not return a complete result. No partial defaults were applied.');
+    let body;
+    try { body = await res.json(); } catch { throw new AxisCareError('AxisCare returned an unreadable response. No defaults were applied.'); }
+    if (body.success !== true || body.errors?.length || !Array.isArray(body.results?.caregivers)) throw new AxisCareError('AxisCare returned incomplete caregiver data. No defaults were applied.');
+    // Minimize immediately: never persist or return names, contact details, or payroll data.
+    for (const c of body.results.caregivers) {
+      if (c?.id == null || typeof c !== 'object') throw new AxisCareError('AxisCare returned a caregiver without an identifier. No defaults were applied.');
+      caregivers.push({ id: c.id, hireDate: c.hireDate, terminationDate: c.terminationDate, status: { label: c.status?.label } });
+    }
+    const following = body.results.nextPage;
+    if (following !== null && typeof following !== 'string') throw new AxisCareError('AxisCare pagination was incomplete. No partial defaults were applied.');
+    try { next = following ? new URL(following, next) : null; } catch { throw new AxisCareError('AxisCare returned an invalid pagination URL. No partial defaults were applied.'); }
+  }
+  return caregivers;
+}
+export async function getRetentionDefaults({ store, env, month, refresh = false, fetchImpl = fetch }) {
+  const start = typeof month === 'string' ? month + '-01' : '';
+  if (!/^\d{4}-\d{2}$/.test(month || '') || !validCalendarDate(start) || monthStart(start) !== start || start < '2020-01-01' || monthEnd(start) >= today()) throw new AxisCareError('Choose a completed reporting month for retention defaults.', 400);
+  if (!axisCareConfigured(env)) return { configured: false, message: 'Automatic retention is not connected. Set AXISCARE_SITE_NUMBER and AXISCARE_API_TOKEN in Netlify, then redeploy. You can still enter counts manually.' };
+  const key = retentionCacheKey(env, month), existing = await store.getWithMetadata(key, { type: 'json' });
+  const cached = existing?.data;
+  if (!refresh && cached?.method === 'formal-termination-v1' && Number.isFinite(Date.parse(cached.calculatedAt)) && Date.now() - Date.parse(cached.calculatedAt) < 6 * 60 * 60 * 1000 && Date.parse(cached.calculatedAt) <= Date.now()) return { ...cached, cached: true };
+  const caregivers = await fetchCaregivers(env, fetchImpl);
+  let calculation;
+  try { calculation = calculateMonthlyRetention(caregivers, month); } catch { throw new AxisCareError('AxisCare contains conflicting employment dates. Review rehire records or enter retention counts manually.'); }
+  const result = { ...calculation, configured: true, source: 'AxisCare', calculatedAt: new Date().toISOString() };
+  await store.setJSON(key, result); // Aggregate-only disposable cache, not a reporting record.
+  return { ...result, cached: false };
+}

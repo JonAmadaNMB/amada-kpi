@@ -9,6 +9,8 @@ input,textarea,select{color:#f3f6ff;background:#101827;border:1px solid #526079;
 @media(min-width:1380px){.sidebar{width:245px;padding-left:22px;padding-right:22px}.workspace{margin-left:245px}#main{padding:40px 40px 20px}.topbar{padding:0 40px}.demo-banner{padding-left:40px;padding-right:40px}.page-heading h1{font-size:39px}.page-footer{margin:0 40px}.metrics-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.metric-card{padding:21px 20px 12px}.overview-strip>div{padding:24px}.overview-strip strong{font-size:28px}.overview-icon{width:42px;height:42px}.overview-icon .icon{width:20px;height:20px}.overview-strip div>span:not(.overview-icon){font-size:11px}.next-report .icon-button{display:flex}.range-controls{min-width:330px}.export-btn span{display:inline}.feature-charts{grid-template-columns:1.75fr 1fr;gap:22px}.hours-panel,.sources-panel{padding:27px}.feature-stat{margin-top:23px}.feature-stat>strong{font-size:38px}.role-filter button{font-size:10px;padding:8px 11px}.entry-layout{grid-template-columns:minmax(0,1fr) 310px;gap:25px}.entry-panel{padding:30px}.save-footer .button{font-size:12px;padding:12px 17px}.admin-role{padding:25px}.admin-role>strong{font-size:38px}.admin-overview{gap:20px}}
 @media(min-width:1800px){.metrics-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.entry-layout{grid-template-columns:minmax(0,1fr) 350px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}.chart-line{stroke-dasharray:none;stroke-dashoffset:0}.chart-bar{transform:none}}
+
+.retention-panel{border:1px solid #445377;border-radius:12px;background:linear-gradient(115deg,#a481ff13,#00d4ff08);padding:16px;margin:0 0 24px}.retention-panel-title{display:flex;align-items:center;flex-wrap:wrap;gap:9px;color:#c6b4ff}.retention-panel-title>strong{font-size:12px;font-weight:600}.retention-panel-title>.icon{width:16px;height:16px}.retention-panel-title>.text-button{margin-left:auto;font-size:10px}.retention-panel>p{font-size:11px;line-height:1.8;color:#b1bfd8;margin-top:8px}#retention-status{border-top:1px solid #364766;margin-top:12px;padding-top:11px;font-size:10px;line-height:1.8;color:#c6d4ef}.retention-info{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;font-size:10px;color:#9cb5d7}.retention-info:empty{display:none}.retention-info strong{display:block;color:#96e4ff;font-size:10px;font-weight:500}.retention-info small{display:block;color:#b1bfd8;font-size:9px;margin-top:3px}.retention-info .text-button{font-size:10px;min-height:34px}.retention-warning{color:#ffd08b;line-height:1.7}.integration-panel{padding:20px;display:flex;gap:14px;align-items:flex-start;margin-bottom:22px}.integration-panel>.icon{color:#00d4ff;margin-top:3px}.integration-panel h3{font-size:14px}.integration-panel p{color:#afbed8;font-size:11px;line-height:1.8;margin-top:8px}.integration-panel code{color:#d3c5ff;font-size:10px}.integration-panel .badge{margin-left:auto}
 </style></head><body><div id="app"></div><div id="toast" role="status" aria-live="polite"></div><script type="module">const D = (() => {
 // Shared, dependency-free business rules. Calendar math uses UTC calendar dates;
 // today's date is always resolved in the agency's America/New_York timezone.
@@ -65,8 +67,22 @@ const goal = (min = null, max = null, extra = {}) => ({ min, max, ...extra });
 function metric(id, roleId, name, cadence, unit, target, extra = {}) {
   return { id, roleId, name, cadence, unit, goal: target, kind: 'number', aggregation: 'sum', active: true, description: '', ...extra };
 }
+const RETENTION_IDS = ['monthly-retention', 'retention-30', 'retention-60', 'retention-90', 'retention-180', 'retention-365'];
+function monthlyRetentionMetric() {
+  return metric('monthly-retention', 'recruiting', 'Monthly workforce retention', 'monthly', 'percent', goal(), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Beginning-of-month caregivers retained through month-end', denominatorLabel: 'Caregivers employed before the month began', description: 'Formal termination dates only. Tracks the beginning workforce through month-end; excludes new hires during this month. No goal is set yet.' });
+}
+function upgradeConfig(input) {
+  const config = structuredClone(input);
+  if (!config.metrics.some(m => m.id === 'monthly-retention')) config.metrics.push(monthlyRetentionMetric());
+  for (const m of config.metrics) if (RETENTION_IDS.includes(m.id)) {
+    if (m.numeratorLabel === 'Caregivers still active at milestone') m.numeratorLabel = 'Caregivers retained through the milestone';
+    if (m.description === 'Only include hires who have reached this milestone. Use a new eligible cohort each month; do not repeatedly count the same hires.') m.description = 'Hires whose milestone falls in this reporting month. Formal termination dates determine retention; inactive status does not reduce it.';
+  }
+  config.version = Math.max(2, config.version || 1);
+  return config;
+}
 function defaultConfig() {
-  return { version: 1, roles: structuredClone(ROLES), metrics: [
+  return { version: 2, roles: structuredClone(ROLES), metrics: [
     metric('contacts', 'marketing', 'Contacts per day', 'weekly', 'contacts/day', goal(10, null, { stretch: 15 }), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total contacts', denominatorLabel: 'Working days', description: 'Average contacts per working day. Enter total contacts and days worked. 10 is the minimum; 15 is a stretch goal, so exceeding 15 still meets the goal.' }),
     metric('referrals', 'marketing', 'Referrals', 'weekly', 'count', goal(4)),
     metric('marketing-conversion', 'marketing', 'Assessment-to-sale conversion', 'weekly', 'percent', goal(75), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Assessments converted to sales', denominatorLabel: 'Assessments in the same cohort', description: 'Use the same assessment cohort in both counts. A zero denominator is not a 0% result.' }),
@@ -85,7 +101,8 @@ function defaultConfig() {
     metric('rn-assessments', 'care', 'RN assessments', 'weekly', 'count', goal()),
     metric('care-hours', 'care', 'Hours added', 'weekly', 'hours', goal()),
     metric('hired', 'recruiting', 'Caregivers hired', 'monthly', 'count', goal(16)),
-    ...[['30', 50], ['60', 45], ['90', 20], ['180', 15], ['365', 13]].map(([days, target]) => metric(`retention-${days}`, 'recruiting', days === '90' ? '90-day / 3-month retention' : days === '180' ? '6-month retention' : days === '365' ? '1-year retention' : `${days}-day retention`, 'monthly', 'percent', goal(target), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Caregivers still active at milestone', denominatorLabel: 'Hires eligible for this milestone', description: 'Only include hires who have reached this milestone. Use a new eligible cohort each month; do not repeatedly count the same hires.' })),
+    monthlyRetentionMetric(),
+    ...[['30', 50], ['60', 45], ['90', 20], ['180', 15], ['365', 13]].map(([days, target]) => metric(`retention-${days}`, 'recruiting', days === '90' ? '90-day retention' : days === '180' ? '180-day retention' : days === '365' ? '1-year retention' : `${days}-day retention`, 'monthly', 'percent', goal(target), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Caregivers retained through the milestone', denominatorLabel: 'Hires eligible for this milestone', description: 'Hires whose milestone falls in this reporting month. Formal termination dates determine retention; inactive status does not reduce it.' })),
     metric('sources', 'recruiting', 'Source of hire', 'monthly', 'count', goal(), { kind: 'sources', description: 'Hires by recruitment channel. These should reconcile to caregivers hired. Conversion or ROI needs applicant and cost data, which are not collected here.' }),
     metric('engagement', 'recruiting', 'Contacts & engagement', 'weekly', 'count', goal(30), { description: 'Weekly by default; adjust the cadence in Administration if needed.' }),
     metric('time-to-hire', 'recruiting', 'Average time to hire', 'monthly', 'days', goal(null, 10), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total days to hire across hires', denominatorLabel: 'Number of completed hires' }),
@@ -154,7 +171,87 @@ function summary(m, entries, range) {
   }
   const variableGoals = valid.some(p => p.goal.min !== lastGoal.min || p.goal.max !== lastGoal.max || p.goal.strict !== lastGoal.strict);
   const resultStatus = variableGoals && !sumGoal && !m.rollup ? 'tracking' : status(value, g);
-  return { value, goal: g, state: resultStatus, points, reported: valid.length, expected: expected.length, effective, variableGoals };
+  const reported = points.filter(p => p.cell && (p.value != null || (m.kind === 'ratio' && p.cell.numerator === 0 && p.cell.denominator === 0))).length;
+  return { value, goal: g, state: resultStatus, points, reported, expected: expected.length, effective, variableGoals };
+}
+function validCalendarDate(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(date(value).getTime()) && iso(date(value)) === value;
+}
+function retentionMilestone(hired, id) {
+  if (id === 'retention-365') {
+    const year = Number(hired.slice(0, 4)) + 1, month = hired.slice(5, 7);
+    // A February 29 hire reaches a calendar-year anniversary on February 28.
+    return `${year}-${month}-${hired.slice(5) === '02-29' ? '28' : hired.slice(8)}`;
+  }
+  return addDays(hired, Number(id.slice('retention-'.length)));
+}
+function calculateMonthlyRetention(caregivers, month) {
+  const start = month.length === 7 ? month + '-01' : month;
+  if (!validCalendarDate(start) || monthStart(start) !== start) throw Error('Invalid retention reporting month.');
+  const end = monthEnd(start), rows = [], seen = new Map();
+  const issues = { missingHireDates: 0, invalidHireDates: 0, invalidTerminationDates: 0, terminatedWithoutDate: 0, duplicateRows: 0 };
+  for (const c of caregivers) {
+    const identity = String(c.id ?? '');
+    if (!identity) throw Error('Caregiver records need an ID to prevent duplicate counts.');
+    const signature = JSON.stringify([c.hireDate ?? null, c.terminationDate ?? null, String(c.status?.label ?? '').trim().toLowerCase()]);
+    if (seen.has(identity)) {
+      if (seen.get(identity) !== signature) throw Error('Conflicting employment dates for the same caregiver. Review rehire records.');
+      issues.duplicateRows++; continue;
+    }
+    seen.set(identity, signature);
+    if (!c.hireDate) { issues.missingHireDates++; continue; }
+    if (!validCalendarDate(c.hireDate)) { issues.invalidHireDates++; continue; }
+    let unresolved = false;
+    if (c.terminationDate && (!validCalendarDate(c.terminationDate) || c.terminationDate < c.hireDate)) { issues.invalidTerminationDates++; unresolved = true; }
+    if (!c.terminationDate && String(c.status?.label ?? '').trim().toLowerCase() === 'terminated') { issues.terminatedWithoutDate++; unresolved = true; }
+    rows.push({ hired: c.hireDate, terminated: c.terminationDate || null, unresolved });
+  }
+  const metrics = {};
+  for (const id of RETENTION_IDS) {
+    let numerator = 0, denominator = 0, unresolved = 0;
+    for (const row of rows) {
+      if (id === 'monthly-retention') {
+        if (row.hired >= start) continue; // Exclude every hire in the reporting month.
+        if (row.unresolved) { unresolved++; continue; }
+        if (row.terminated && row.terminated < start) continue;
+        denominator++;
+        if (!row.terminated || row.terminated > end) numerator++;
+      } else {
+        const milestone = retentionMilestone(row.hired, id);
+        if (milestone < start || milestone > end) continue;
+        denominator++;
+        if (row.unresolved) { unresolved++; continue; }
+        if (!row.terminated || row.terminated > milestone) numerator++;
+      }
+    }
+    const blocked = unresolved > 0 || issues.missingHireDates + issues.invalidHireDates > 0;
+    metrics[id] = { numerator, denominator, rate: !blocked && denominator ? numerator / denominator * 100 : null, blocked, unresolved };
+  }
+  return { month: start.slice(0, 7), method: 'formal-termination-v1', metrics, issues, caregiverCount: seen.size };
+}
+function retentionPrefill(current, touched, calculated) {
+  if (!calculated || calculated.blocked || touched || current.numerator !== '' || current.denominator !== '') return null;
+  return { numerator: calculated.numerator, denominator: calculated.denominator };
+}
+function retentionSources(values, defaults) {
+  if (!defaults?.configured) return {};
+  const result = {};
+  for (const id of RETENTION_IDS) if (values[id]) {
+    const c = defaults.metrics[id], cell = values[id];
+    const matches = c && !c.blocked && c.numerator === cell.numerator && c.denominator === cell.denominator;
+    result[id] = { source: matches ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: defaults.method };
+  }
+  return result;
+}
+function demoCaregivers() {
+  const rows = [];
+  for (let i = -25; i <= -1; i++) for (let n = 0; n < 16; n++) {
+    const hired = addDays(shiftMonth(today(), i), 1 + n);
+    const tenure = [null, 20, 45, 70, 110, 190, 390, null][n % 8];
+    const term = tenure == null ? null : addDays(hired, tenure);
+    rows.push({ id: `sample-${i}-${n}`, hireDate: hired, terminationDate: term && term <= today() ? term : null, status: { active: n % 3 !== 0, label: n % 3 === 0 ? 'Inactive' : 'Active' } });
+  }
+  return rows;
 }
 function validateConfig(config, previous = null) {
   if (!config || !Array.isArray(config.roles) || !Array.isArray(config.metrics) || config.metrics.length > 100 || config.roles.length !== 4) throw Error('Invalid configuration. Keep the four roles and at most 100 KPIs.');
@@ -209,7 +306,7 @@ function validateEntry(entry, config, now = today()) {
   return entry;
 }
 function buildDemo() {
-  const config = defaultConfig(), entries = {};
+  const config = defaultConfig(), entries = {}, caregivers = demoCaregivers();
   let seed = 839;
   const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
   const range = { start: shiftMonth(today(), -14), end: today() };
@@ -233,12 +330,15 @@ function buildDemo() {
       } else values[m.id] = { value: val };
       goals[m.id] = structuredClone(m.goal);
     }
+    if (cadence === 'monthly' && role.id === 'recruiting') {
+      for (const [id, cell] of Object.entries(calculateMonthlyRetention(caregivers, start).metrics)) values[id] = { numerator: cell.numerator, denominator: cell.denominator };
+    }
     if (Object.keys(values).length) entries[entryKey(role.id, cadence, start)] = { roleId: role.id, cadence, start, values, goals, notes: '', updatedAt: `${periodEnd(start, cadence)}T12:00:00Z`, revision: 'demo' };
   }
   return { schemaVersion: 1, config, entries, configRevision: null };
 }
 
-return { TZ, today, iso, date, addDays, monthStart, shiftMonth, monthEnd, weekStart, firstMonday, periodEnd, dueDate, shortDate, longDate, monthLabel, latestDue, presetRange, periods, ROLES, defaultConfig, entryKey, numeric, resolvedGoal, status, format, goalLabel, summary, validateConfig, validateEntry, buildDemo };
+return { TZ, today, iso, date, addDays, monthStart, shiftMonth, monthEnd, weekStart, firstMonday, periodEnd, dueDate, shortDate, longDate, monthLabel, latestDue, presetRange, periods, ROLES, RETENTION_IDS, monthlyRetentionMetric, upgradeConfig, defaultConfig, entryKey, numeric, resolvedGoal, status, format, goalLabel, summary, validCalendarDate, retentionMilestone, calculateMonthlyRetention, retentionPrefill, retentionSources, demoCaregivers, validateConfig, validateEntry, buildDemo };
 })();
 const BRAND_LOGO = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MDAiIGhlaWdodD0iMTUwIiB2aWV3Qm94PSIwIDAgNjAwIDE1MCI+PHRleHQgeD0iMCIgeT0iOTIiIGZpbGw9IiNmZmYiIGZvbnQtZmFtaWx5PSJHZW9yZ2lhLHNlcmlmIiBmb250LXNpemU9Ijk1IiBsZXR0ZXItc3BhY2luZz0iMTMiPkFNQURBPC90ZXh0Pjx0ZXh0IHg9IjUiIHk9IjEzMyIgZmlsbD0iI2ZmNWJhOSIgZm9udC1mYW1pbHk9IkFyaWFsLHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMjQiIGxldHRlci1zcGFjaW5nPSIxNyI+U0VOSU9SIENBUkU8L3RleHQ+PC9zdmc+Cg==";
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -269,12 +369,21 @@ const paths = {
 const icon = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] ?? paths.grid}</svg>`;
 const state = { tab: 'dashboard', role: 'all', entryRole: 'marketing', cadence: 'weekly', entryStart: D.latestDue('weekly'), range: D.presetRange('last-month'), preset: 'last-month', data: null, demo: true, dirty: false, busy: false, editor: null };
 const DEMO_KEY = 'amada-care-demo-v1';
+const retentionCache = new Map();
+let entryEpoch = 0, retentionTouched = new Set();
 const statusLabels = { 'on-track': 'Goal met', behind: 'Below goal', tracking: 'Tracking', missing: 'No data' };
 let toastTimer, memoryDemo;
 let demoStorage = true;
 try { localStorage.getItem(DEMO_KEY); } catch { demoStorage = false; }
 function toast(message, error = false) { const el = $('#toast'); el.textContent = message; el.className = 'visible' + (error ? ' error' : ''); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.className = '', 6500); }
-function demoRead() { if (!demoStorage) return memoryDemo ??= D.buildDemo(); const saved = localStorage.getItem(DEMO_KEY); return saved ? JSON.parse(saved) : D.buildDemo(); }
+function demoRead() {
+  let data;
+  if (!demoStorage) data = memoryDemo ??= D.buildDemo();
+  else { const saved = localStorage.getItem(DEMO_KEY); data = saved ? JSON.parse(saved) : D.buildDemo(); }
+  data.config = D.upgradeConfig(data.config);
+  data.integrations = { axisCareRetention: true };
+  return data;
+}
 function demoWrite(data) { if (!demoStorage) { memoryDemo = data; return; } try { localStorage.setItem(DEMO_KEY, JSON.stringify(data)); } catch { throw Error('This browser could not save the demo. Your draft is still on screen. Free some browser storage and try again.'); } }
 async function api(path, method = 'GET', body) {
   const res = await fetch('/api/' + path, { method, credentials: 'same-origin', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
@@ -320,7 +429,7 @@ function miniChart(points, color, id, bars = false) {
 }
 function metricCard(m, role, index = 0) {
   const s = D.summary(m, state.data.entries, state.range);
-  const label = s.state === 'behind' && s.goal.max != null && (s.value > s.goal.max || (s.goal.strict && s.value === s.goal.max)) ? 'Limit exceeded' : statusLabels[s.state];
+  const label = isRetentionMetric(m) && s.value == null && s.reported > 0 ? 'No eligible caregivers' : s.state === 'behind' && s.goal.max != null && (s.value > s.goal.max || (s.goal.strict && s.value === s.goal.max)) ? 'Limit exceeded' : statusLabels[s.state];
   const context = m.rollup === 'year' ? 'Year to date' : m.rollup === 'quarter' ? 'Quarter to date' : m.aggregation === 'latest' ? 'Latest snapshot' : m.kind === 'ratio' ? 'Weighted average' : m.aggregation === 'average' ? 'Period average' : 'Reported total';
   return `<button class="metric-card reveal" style="--role:${role.color};--delay:${Math.min(index, 8) * 35}ms" data-action="metric" data-value="${m.id}"><div class="metric-top"><span>${esc(m.name)}</span><span class="cadence">${m.cadence === 'weekly' ? 'WEEKLY' : 'MONTHLY'}</span></div><div class="metric-number">${D.format(s.value, m.unit)}<small>${m.unit === 'hours' ? 'hrs' : m.unit === 'days' ? 'days' : m.unit === 'contacts/day' ? '/ day' : ''}</small></div><div class="metric-context">${context}${m.rollup ? ` · through ${D.shortDate(state.range.end)}` : ''}</div>${miniChart(s.points, role.color, m.id, m.unit === 'count' && m.aggregation === 'sum')}<div class="metric-bottom"><span class="status ${s.state}"><i></i>${label}</span><span class="goal-caption">${s.variableGoals && m.aggregation !== 'sum' ? 'Goals varied' : 'Goal ' + D.goalLabel(s.goal, m.unit)}</span></div><div class="coverage">${s.reported}/${s.expected} ${m.cadence === 'weekly' ? 'weeks' : 'months'} reported ${icon('arrow')}</div></button>`;
 }
@@ -362,10 +471,58 @@ let modalReturn;
 function openModal(body) { modalReturn = document.activeElement; $('#modal-root').innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><button class="icon-button modal-close" data-action="close-modal" aria-label="Close dialog">${icon('close')}</button>${body}</section></div>`; document.body.classList.add('modal-open'); $('.modal-close').focus(); }
 function closeModal() { $('#modal-root').innerHTML = ''; document.body.classList.remove('modal-open'); state.editor = null; modalReturn?.focus(); }
 function roleTabs(selected, action) { return `<div class="entry-role-tabs" role="group" aria-label="Choose role">${state.data.config.roles.map(r => `<button class="${r.id === selected ? 'selected' : ''}" data-action="${action}" data-value="${r.id}" style="--role:${r.color}">${icon(r.icon)}<span>${esc(r.short)}</span></button>`).join('')}</div>`; }
+function isRetentionMetric(m) { return D.RETENTION_IDS.includes(m.id) && m.roleId === 'recruiting' && m.cadence === 'monthly' && m.kind === 'ratio' && m.unit === 'percent'; }
+function retentionPanel() {
+  if (state.entryRole !== 'recruiting' || state.cadence !== 'monthly') return '';
+  return `<section class="retention-panel" aria-label="Automatic retention defaults"><div class="retention-panel-title">${icon('refresh')}<strong>Monthly retention defaults</strong><button type="button" class="text-button" data-action="refresh-retention" id="refresh-retention">Refresh from ${state.demo ? 'sample records' : 'AxisCare'}</button></div><p>Formal termination dates only. Milestones use each hire’s anniversary during this month. Monthly workforce retention follows the previous month-end team through this month-end.</p><div id="retention-status" role="status" aria-live="polite">Loading calculated defaults…</div></section>`;
+}
+function retentionContextMatches(epoch, start) { return state.tab === 'entry' && state.entryRole === 'recruiting' && state.cadence === 'monthly' && state.entryStart === start && entryEpoch === epoch; }
+function retentionHint(id, defaults) {
+  const target = $('#retention-info-' + id), form = $('#entry-form'), c = defaults?.metrics?.[id];
+  if (!target || !c || !form?.elements) return;
+  if (c.blocked) { target.innerHTML = '<span class="retention-warning">Calculation needs corrected employment dates. Enter verified counts manually or correct the AxisCare records.</span>'; return; }
+  const n = form.elements.namedItem(id + '__numerator'), d = form.elements.namedItem(id + '__denominator');
+  if (!n || !d) return;
+  const matches = n.value !== '' && d.value !== '' && Number(n.value) === c.numerator && Number(d.value) === c.denominator;
+  const value = c.denominator === 0 ? 'N/A · no eligible caregivers' : `${D.format(c.rate, 'percent')} · ${c.numerator} / ${c.denominator}`;
+  target.innerHTML = `<span><strong>${defaults.source === 'AxisCare' ? 'AxisCare' : 'Sample calculation'}: ${value}</strong><small>${matches ? 'Matches calculated default. Counts remain editable.' : 'Your saved or entered counts are preserved.'}</small></span>${!matches ? `<button type="button" class="text-button" data-action="use-retention" data-value="${id}">Use calculated value</button>` : ''}`;
+}
+async function loadRetentionDefaults({ refresh = false } = {}) {
+  if (state.tab !== 'entry' || state.entryRole !== 'recruiting' || state.cadence !== 'monthly') return;
+  const epoch = entryEpoch, start = state.entryStart, month = start.slice(0, 7), memoKey = `${state.demo ? 'demo' : 'live'}/${month}`;
+  const button = $('#refresh-retention'); if (button) button.disabled = true;
+  try {
+    let defaults = !refresh ? retentionCache.get(memoKey) : null;
+    if (defaults && Date.now() - Date.parse(defaults.calculatedAt) >= 6 * 60 * 60 * 1000) defaults = null;
+    if (!defaults) defaults = state.demo ? { ...D.calculateMonthlyRetention(D.demoCaregivers(), month), configured: true, source: 'Sample calculation', calculatedAt: new Date().toISOString() } : await api(refresh ? 'retention' : `retention?month=${month}`, refresh ? 'POST' : 'GET', refresh ? { month } : undefined);
+    if (!retentionContextMatches(epoch, start)) return;
+    if (!defaults.configured) { $('#retention-status').textContent = 'AxisCare is not connected. Enter counts manually; your administrator can connect it using the deployment guide.'; return; }
+    retentionCache.set(memoKey, defaults);
+    const form = $('#entry-form'); let filled = false;
+    for (const m of state.data.config.metrics.filter(m => m.active && isRetentionMetric(m))) {
+      const n = form?.elements?.namedItem(m.id + '__numerator'), d = form?.elements?.namedItem(m.id + '__denominator');
+      if (!n || !d) continue;
+      const c = defaults.metrics[m.id], patch = D.retentionPrefill({ numerator: n.value, denominator: d.value }, retentionTouched.has(m.id) || state.busy, c);
+      if (patch) { n.value = patch.numerator; d.value = patch.denominator; $('#result-' + m.id).textContent = patch.denominator ? D.format(c.rate, 'percent') : 'N/A'; filled = true; }
+      retentionHint(m.id, defaults);
+    }
+    if (filled) markDirty();
+    const blocked = Object.values(defaults.metrics).some(c => c.blocked);
+    const stamp = new Date(defaults.calculatedAt).toLocaleString('en-US', { timeZone: D.TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    $('#retention-status').textContent = blocked ? 'Some defaults need corrected hire or termination dates. Affected fields remain unchanged; review the warnings below.' : `${state.demo ? 'Sample records' : 'AxisCare'} calculated ${stamp} ET. Blank, untouched fields are filled. Review and save the report to update the dashboard.`;
+    if (blocked) {
+      const issues = defaults.issues;
+      $('#retention-status').textContent += ` Missing hire dates: ${issues.missingHireDates}; invalid hire dates: ${issues.invalidHireDates}; invalid termination dates: ${issues.invalidTerminationDates}; terminated records without a date: ${issues.terminatedWithoutDate}.`;
+    }
+  } catch (e) { if (retentionContextMatches(epoch, start)) $('#retention-status').textContent = `${e.message} Existing values are unchanged; manual entry remains available.`; }
+  finally { if (retentionContextMatches(epoch, start) && button?.isConnected) button.disabled = false; }
+}
 function entryView() {
+  entryEpoch++; retentionTouched = new Set();
   const { config, entries } = state.data, role = config.roles.find(r => r.id === state.entryRole), key = D.entryKey(role.id, state.cadence, state.entryStart), existing = entries[key];
   const metrics = config.metrics.filter(m => m.active && m.roleId === role.id && m.cadence === state.cadence);
-  $('#main').innerHTML = `<div class="page-heading"><div><p class="eyebrow">SMALL INPUTS. MEANINGFUL PROGRESS.</p><h1>Make your work <span>count.</span></h1><p class="subtitle">One report at a time. A stronger picture of care.</p></div><span class="badge ${state.demo ? 'amber' : 'green'}">${state.demo ? 'Sample data' : 'Shared with your team'}</span></div>${roleTabs(state.entryRole, 'entry-role')}<div class="entry-layout"><section class="panel entry-panel"><div class="report-toolbar"><div class="segmented" role="group" aria-label="Reporting cadence"><button data-action="cadence" data-value="weekly" class="${state.cadence === 'weekly' ? 'selected' : ''}">Weekly</button><button data-action="cadence" data-value="monthly" class="${state.cadence === 'monthly' ? 'selected' : ''}">Monthly</button></div><label class="period-picker">${state.cadence === 'weekly' ? 'Week starting Sunday' : 'Reporting month'}<input id="entry-period" type="${state.cadence === 'weekly' ? 'date' : 'month'}" value="${state.cadence === 'weekly' ? state.entryStart : state.entryStart.slice(0, 7)}" max="${state.cadence === 'weekly' ? D.addDays(D.weekStart(D.today()), -7) : D.shiftMonth(D.today(), -1).slice(0, 7)}" min="${state.cadence === 'weekly' ? '2020-01-05' : '2020-01'}"/></label></div><div class="report-title"><h2>${state.cadence === 'weekly' ? D.shortDate(state.entryStart) + ' – ' + D.longDate(D.periodEnd(state.entryStart, state.cadence)) : D.monthLabel(state.entryStart)}</h2><p>Due ${D.longDate(D.dueDate(state.entryStart, state.cadence))} <span>·</span> ${existing ? 'Previously saved · edit to update' : 'Ready for your first entry'}</p></div><form id="entry-form" novalidate><div class="entry-fields">${metrics.map(m => entryField(m, existing?.values[m.id], existing)).join('') || '<div class="empty-state">No KPIs use this cadence for this role. Choose the other cadence or add one in Administration.</div>'}</div>${metrics.length ? `<label class="notes-label" for="notes">Context & notes <span>Optional · team-level information only</span></label><textarea id="notes" name="notes" rows="3" maxlength="2000" placeholder="What helped? What needs attention? Please keep client and caregiver names out of these notes.">${esc(existing?.notes)}</textarea><div class="save-footer"><div><span id="draft-state">${existing ? 'Saved report' : 'No changes yet'}</span><small>Blank = not reported. Enter 0 for a true zero.</small></div><button class="button primary" type="submit">${icon('check')}Save ${state.cadence === 'weekly' ? 'weekly' : 'monthly'} report</button></div><p id="entry-error" class="form-error" role="alert"></p>` : ''}</form></section><aside class="entry-aside"><div class="panel reporting-guide"><div class="guide-glyph">${icon('calendar')}</div><p class="eyebrow">A RHYTHM THAT WORKS</p><h3>Know your reporting dates.</h3><div class="guide-row"><span>01</span><div><strong>Weekly check-in</strong><p>Sunday through Saturday. Enter on the following Monday.</p></div></div><div class="guide-row"><span>02</span><div><strong>Monthly reflection</strong><p>Enter the prior calendar month on the first Monday of the new month.</p></div></div><div class="guide-note">${icon('clock')} All reporting uses Eastern Time.</div></div><div class="panel due-panel"><h3>Latest reports due</h3>${['weekly', 'monthly'].map(c => { const start = D.latestDue(c), record = entries[D.entryKey(role.id, c, start)], relevant = config.metrics.filter(m => m.active && m.roleId === role.id && m.cadence === c), filled = relevant.filter(m => D.numeric(m, record?.values[m.id]) != null).length; return `<button class="due-item" data-action="due" data-value="${c}" ${!relevant.length ? 'disabled' : ''}><div><strong>${c === 'weekly' ? 'Weekly' : 'Monthly'} <span>${filled}/${relevant.length}</span></strong><small>${c === 'weekly' ? D.shortDate(start) + ' – ' + D.shortDate(D.periodEnd(start, c)) : D.monthLabel(start)}</small></div><span class="due-state ${filled === relevant.length && relevant.length ? 'done' : ''}">${icon(filled === relevant.length && relevant.length ? 'check' : 'arrow')}</span></button>`; }).join('')}</div><p class="aside-note">Saving updates this role and period. Existing reports keep their original goal snapshots, even when you adjust future goals.</p></aside></div>`;
+  $('#main').innerHTML = `<div class="page-heading"><div><p class="eyebrow">SMALL INPUTS. MEANINGFUL PROGRESS.</p><h1>Make your work <span>count.</span></h1><p class="subtitle">One report at a time. A stronger picture of care.</p></div><span class="badge ${state.demo ? 'amber' : 'green'}">${state.demo ? 'Sample data' : 'Shared with your team'}</span></div>${roleTabs(state.entryRole, 'entry-role')}<div class="entry-layout"><section class="panel entry-panel"><div class="report-toolbar"><div class="segmented" role="group" aria-label="Reporting cadence"><button data-action="cadence" data-value="weekly" class="${state.cadence === 'weekly' ? 'selected' : ''}">Weekly</button><button data-action="cadence" data-value="monthly" class="${state.cadence === 'monthly' ? 'selected' : ''}">Monthly</button></div><label class="period-picker">${state.cadence === 'weekly' ? 'Week starting Sunday' : 'Reporting month'}<input id="entry-period" type="${state.cadence === 'weekly' ? 'date' : 'month'}" value="${state.cadence === 'weekly' ? state.entryStart : state.entryStart.slice(0, 7)}" max="${state.cadence === 'weekly' ? D.addDays(D.weekStart(D.today()), -7) : D.shiftMonth(D.today(), -1).slice(0, 7)}" min="${state.cadence === 'weekly' ? '2020-01-05' : '2020-01'}"/></label></div><div class="report-title"><h2>${state.cadence === 'weekly' ? D.shortDate(state.entryStart) + ' – ' + D.longDate(D.periodEnd(state.entryStart, state.cadence)) : D.monthLabel(state.entryStart)}</h2><p>Due ${D.longDate(D.dueDate(state.entryStart, state.cadence))} <span>·</span> ${existing ? 'Previously saved · edit to update' : 'Ready for your first entry'}</p></div>${retentionPanel()}<form id="entry-form" novalidate><div class="entry-fields">${metrics.map(m => entryField(m, existing?.values[m.id], existing)).join('') || '<div class="empty-state">No KPIs use this cadence for this role. Choose the other cadence or add one in Administration.</div>'}</div>${metrics.length ? `<label class="notes-label" for="notes">Context & notes <span>Optional · team-level information only</span></label><textarea id="notes" name="notes" rows="3" maxlength="2000" placeholder="What helped? What needs attention? Please keep client and caregiver names out of these notes.">${esc(existing?.notes)}</textarea><div class="save-footer"><div><span id="draft-state">${existing ? 'Saved report' : 'No changes yet'}</span><small>Blank = not reported. Enter 0 for a true zero.</small></div><button class="button primary" type="submit">${icon('check')}Save ${state.cadence === 'weekly' ? 'weekly' : 'monthly'} report</button></div><p id="entry-error" class="form-error" role="alert"></p>` : ''}</form></section><aside class="entry-aside"><div class="panel reporting-guide"><div class="guide-glyph">${icon('calendar')}</div><p class="eyebrow">A RHYTHM THAT WORKS</p><h3>Know your reporting dates.</h3><div class="guide-row"><span>01</span><div><strong>Weekly check-in</strong><p>Sunday through Saturday. Enter on the following Monday.</p></div></div><div class="guide-row"><span>02</span><div><strong>Monthly reflection</strong><p>Enter the prior calendar month on the first Monday of the new month.</p></div></div><div class="guide-note">${icon('clock')} All reporting uses Eastern Time.</div></div><div class="panel due-panel"><h3>Latest reports due</h3>${['weekly', 'monthly'].map(c => { const start = D.latestDue(c), record = entries[D.entryKey(role.id, c, start)], relevant = config.metrics.filter(m => m.active && m.roleId === role.id && m.cadence === c), filled = relevant.filter(m => D.numeric(m, record?.values[m.id]) != null).length; return `<button class="due-item" data-action="due" data-value="${c}" ${!relevant.length ? 'disabled' : ''}><div><strong>${c === 'weekly' ? 'Weekly' : 'Monthly'} <span>${filled}/${relevant.length}</span></strong><small>${c === 'weekly' ? D.shortDate(start) + ' – ' + D.shortDate(D.periodEnd(start, c)) : D.monthLabel(start)}</small></div><span class="due-state ${filled === relevant.length && relevant.length ? 'done' : ''}">${icon(filled === relevant.length && relevant.length ? 'check' : 'arrow')}</span></button>`; }).join('')}</div><p class="aside-note">Saving updates this role and period. Existing reports keep their original goal snapshots, even when you adjust future goals.</p></aside></div>`;
+  void loadRetentionDefaults();
 }
 function entryField(m, cell, existing) {
   const g = D.resolvedGoal(m, existing), rate = m.unit === 'percent';
@@ -373,7 +530,7 @@ function entryField(m, cell, existing) {
   if (m.kind === 'ratio') control = `<div class="ratio-inputs"><label>${esc(m.numeratorLabel || 'Total amount')}<input inputmode="decimal" type="number" min="0" max="10000000" step="${rate ? '1' : 'any'}" name="${m.id}__numerator" value="${cell?.numerator ?? ''}" placeholder="—"/></label><span class="ratio-slash">/</span><label>${esc(m.denominatorLabel || 'Number of observations')}<input inputmode="decimal" type="number" min="0" max="10000000" step="${rate ? '1' : 'any'}" name="${m.id}__denominator" value="${cell?.denominator ?? ''}" placeholder="—"/></label><output class="ratio-result" id="result-${m.id}">${D.format(D.numeric(m, cell), m.unit)}</output></div>`;
   else if (m.kind === 'sources') control = `<div class="source-rows" data-metric="${m.id}">${(cell?.sources?.length ? cell.sources : [{ name: '', count: '' }]).map(row => sourceRow(row)).join('')}</div><button type="button" class="text-button" data-action="add-source" data-value="${m.id}">${icon('plus')}Add recruitment channel</button>`;
   else control = `<div class="number-input"><input aria-label="${esc(m.name)}" inputmode="decimal" type="number" min="0" max="10000000" step="${m.unit === 'count' ? '1' : 'any'}" name="${m.id}__value" value="${cell?.value ?? ''}" placeholder="—"/><span>${m.unit === 'hours' ? 'hours' : m.unit === 'days' ? 'days' : 'total'}</span></div>`;
-  return `<div class="entry-field" data-kpi="${m.id}"><div class="field-heading"><label>${esc(m.name)}</label><span class="field-goal">${m.goal.dynamic ? 'Max: ' : 'Goal: '}${D.goalLabel(m.goal.dynamic ? m.goal : g, m.unit)}</span></div>${m.description ? `<p class="field-description">${esc(m.description)}</p>` : ''}${control}</div>`;
+  return `<div class="entry-field" data-kpi="${m.id}"><div class="field-heading"><label>${esc(m.name)}</label><span class="field-goal">${m.goal.dynamic ? 'Max: ' : 'Goal: '}${D.goalLabel(m.goal.dynamic ? m.goal : g, m.unit)}</span></div>${m.description ? `<p class="field-description">${esc(m.description)}</p>` : ''}${control}${isRetentionMetric(m) ? `<div class="retention-info" id="retention-info-${m.id}"></div>` : ''}</div>`;
 }
 function sourceRow(row) { return `<div class="source-row"><input type="text" maxlength="60" aria-label="Recruitment channel" placeholder="e.g. Indeed, Employee referral" data-source="name" value="${esc(row.name)}"/><input type="number" inputmode="numeric" min="0" max="10000000" step="1" aria-label="Hires from this channel" placeholder="Hires" data-source="count" value="${row.count}"/><button type="button" class="icon-button" data-action="remove-source" aria-label="Remove channel">${icon('close')}</button></div>`; }
 function markDirty() { state.dirty = true; const el = $('#draft-state'); if (el) { el.textContent = 'Unsaved changes'; el.classList.add('unsaved'); } }
@@ -409,15 +566,19 @@ async function saveEntry(form) {
       if ((current.entries[key]?.revision ?? null) !== (old?.revision ?? null)) throw Error('This demo report changed in another tab. Copy your draft, then refresh.');
       const goals = { ...(old?.goals ?? {}) };
       for (const m of current.config.metrics.filter(m => m.roleId === entry.roleId && m.cadence === entry.cadence)) if (!(m.id in goals)) goals[m.id] = structuredClone(m.goal);
-      saved = { ...entry, goals, updatedAt: new Date().toISOString(), revision: crypto.randomUUID() };
+      saved = { ...entry, goals, updatedAt: new Date().toISOString(), revision: crypto.randomUUID(), retentionSources: D.retentionSources(entry.values, retentionCache.get('demo/' + entry.start.slice(0, 7))) };
       current.entries[key] = saved; demoWrite(current); state.data = current;
     } else saved = (await api('entry', 'PUT', { entry, revision: old?.revision ?? null, configRevision: state.data.configRevision })).entry;
     state.data.entries[key] = saved; state.dirty = false; entryView(); toast('Report saved. Your dashboard is up to date.');
   } catch (e) { $('#entry-error').textContent = e.message; toast(e.message, true); } finally { state.busy = false; if (button.isConnected) { button.disabled = false; button.innerHTML = `${icon('check')}Save report`; } }
 }
+function integrationPanel() {
+  const configured = state.demo || state.data.integrations?.axisCareRetention;
+  return `<section class="panel integration-panel">${icon('refresh')}<div><h3>AxisCare retention calculations</h3><p>${state.demo ? 'The demo calculates retention from fictional hire and termination records.' : configured ? 'The server connection is configured. Open a monthly Recruiting report to calculate and review retention defaults.' : 'Connect your agency using server-only Netlify variables: <code>AXISCARE_SITE_NUMBER</code> and <code>AXISCARE_API_TOKEN</code>, with Caregivers Read permission. Redeploy after setting them.'}</p><p>Includes monthly workforce retention plus 30-, 60-, 90-, 180-day and one-year milestones. Inactive status is ignored. Saved reports stay unchanged until you review and save an update.</p></div><span class="badge ${configured ? 'green' : 'amber'}">${state.demo ? 'Sample records' : configured ? 'Configured' : 'Not connected'}</span></section>`;
+}
 function adminView() {
   const { config, entries } = state.data;
-  $('#main').innerHTML = `<div class="page-heading"><div><p class="eyebrow">SET THE DIRECTION</p><h1>Goals that <span>grow with you.</span></h1><p class="subtitle">Shape your scorecard. Keep your whole team moving together.</p></div><button class="button primary" data-action="add-metric">${icon('plus')}Add a KPI</button></div><div class="admin-overview">${config.roles.map(r => { const ms = config.metrics.filter(m => m.roleId === r.id && m.active), ss = ms.map(m => D.summary(m, entries, state.range)), rated = ss.filter(s => ['on-track', 'behind'].includes(s.state)), met = rated.filter(s => s.state === 'on-track').length; return `<button class="panel admin-role" data-action="role-jump" data-value="${r.id}" style="--role:${r.color}"><div class="role-heading-icon">${icon(r.icon)}</div><h3>${esc(r.short)}</h3><strong>${met}<small> / ${rated.length}</small></strong><span>reported goals met</span><div class="admin-role-footer">${ms.length} active KPIs ${icon('arrow')}</div></button>`; }).join('')}</div><div class="admin-context"><span>${D.longDate(state.range.start)} — ${D.longDate(state.range.end)}</span><button class="text-button" data-action="all-dashboards">View all role dashboards ${icon('arrow')}</button></div><div class="panel admin-info">${icon('info')}<p><strong>Your goals can evolve. History stays intact.</strong> Goal changes apply when a reporting period is first saved. Existing reports retain their original goals. Archive a KPI to stop tracking it without losing its data. To change a KPI’s cadence or calculation, create a new KPI.</p></div><section class="panel admin-table"><div class="panel-heading"><div><p class="eyebrow">YOUR TEAM’S SCORECARD</p><h2>KPIs & targets</h2></div><button class="button outline" data-action="backup">${icon('download')}Backup JSON</button></div><div class="table-wrap"><table><thead><tr><th>KPI / Role</th><th>Cadence</th><th>Goal</th><th>Tracking</th><th><span class="sr-only">Edit KPI</span></th></tr></thead><tbody>${config.roles.map(r => config.metrics.filter(m => m.roleId === r.id).map(m => `<tr class="${m.active ? '' : 'archived'}"><td><strong>${esc(m.name)}</strong><small class="cell-meta"><span class="role-dot" style="--role:${r.color}"></span>${esc(r.name)}</small></td><td><span class="cadence">${m.cadence === 'weekly' ? 'Weekly' : 'Monthly'}</span>${m.rollup ? `<small class="cell-meta">${m.rollup === 'year' ? 'Annual' : 'Quarterly'} rollup</small>` : ''}</td><td>${D.goalLabel(m.goal, m.unit)}${m.unit !== 'percent' && m.unit !== 'count' ? `<small class="cell-meta">${esc(m.unit)}</small>` : ''}</td><td><button class="switch ${m.active ? 'on' : ''}" role="switch" aria-checked="${m.active}" aria-label="Track ${esc(m.name)}" data-action="toggle-metric" data-value="${m.id}"><span></span></button></td><td><button class="icon-button" data-action="edit-metric" data-value="${m.id}" aria-label="Edit ${esc(m.name)}">${icon('edit')}</button></td></tr>`).join('')).join('')}</tbody></table></div></section><p class="aside-note">Use this workspace for aggregate operational metrics. Shared access gives everyone the same ability to enter reports and edit settings.</p>`;
+  $('#main').innerHTML = `<div class="page-heading"><div><p class="eyebrow">SET THE DIRECTION</p><h1>Goals that <span>grow with you.</span></h1><p class="subtitle">Shape your scorecard. Keep your whole team moving together.</p></div><button class="button primary" data-action="add-metric">${icon('plus')}Add a KPI</button></div><div class="admin-overview">${config.roles.map(r => { const ms = config.metrics.filter(m => m.roleId === r.id && m.active), ss = ms.map(m => D.summary(m, entries, state.range)), rated = ss.filter(s => ['on-track', 'behind'].includes(s.state)), met = rated.filter(s => s.state === 'on-track').length; return `<button class="panel admin-role" data-action="role-jump" data-value="${r.id}" style="--role:${r.color}"><div class="role-heading-icon">${icon(r.icon)}</div><h3>${esc(r.short)}</h3><strong>${met}<small> / ${rated.length}</small></strong><span>reported goals met</span><div class="admin-role-footer">${ms.length} active KPIs ${icon('arrow')}</div></button>`; }).join('')}</div><div class="admin-context"><span>${D.longDate(state.range.start)} — ${D.longDate(state.range.end)}</span><button class="text-button" data-action="all-dashboards">View all role dashboards ${icon('arrow')}</button></div><div class="panel admin-info">${icon('info')}<p><strong>Your goals can evolve. History stays intact.</strong> Goal changes apply when a reporting period is first saved. Existing reports retain their original goals. Archive a KPI to stop tracking it without losing its data. To change a KPI’s cadence or calculation, create a new KPI.</p></div>${integrationPanel()}<section class="panel admin-table"><div class="panel-heading"><div><p class="eyebrow">YOUR TEAM’S SCORECARD</p><h2>KPIs & targets</h2></div><button class="button outline" data-action="backup">${icon('download')}Backup JSON</button></div><div class="table-wrap"><table><thead><tr><th>KPI / Role</th><th>Cadence</th><th>Goal</th><th>Tracking</th><th><span class="sr-only">Edit KPI</span></th></tr></thead><tbody>${config.roles.map(r => config.metrics.filter(m => m.roleId === r.id).map(m => `<tr class="${m.active ? '' : 'archived'}"><td><strong>${esc(m.name)}</strong><small class="cell-meta"><span class="role-dot" style="--role:${r.color}"></span>${esc(r.name)}</small></td><td><span class="cadence">${m.cadence === 'weekly' ? 'Weekly' : 'Monthly'}</span>${m.rollup ? `<small class="cell-meta">${m.rollup === 'year' ? 'Annual' : 'Quarterly'} rollup</small>` : ''}</td><td>${D.goalLabel(m.goal, m.unit)}${m.unit !== 'percent' && m.unit !== 'count' ? `<small class="cell-meta">${esc(m.unit)}</small>` : ''}</td><td><button class="switch ${m.active ? 'on' : ''}" role="switch" aria-checked="${m.active}" aria-label="Track ${esc(m.name)}" data-action="toggle-metric" data-value="${m.id}"><span></span></button></td><td><button class="icon-button" data-action="edit-metric" data-value="${m.id}" aria-label="Edit ${esc(m.name)}">${icon('edit')}</button></td></tr>`).join('')).join('')}</tbody></table></div></section><p class="aside-note">Use this workspace for aggregate operational metrics. Shared access gives everyone the same ability to enter reports and edit settings.</p>`;
 }
 const formatPresets = {
   count: { kind: 'number', unit: 'count', aggregation: 'sum' },
@@ -476,10 +637,10 @@ async function saveMetric(form) {
 }
 function download(filename, content, mime) { const a = document.createElement('a'), url = URL.createObjectURL(new Blob([content], { type: mime })); a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
 function csvExport() {
-  const rows = [['Role', 'KPI', 'Cadence', 'Period start', 'Period end', 'Actual', 'Unit', 'Goal minimum', 'Goal maximum', 'Maximum exclusive', 'Numerator', 'Denominator', 'Recruitment sources', 'Updated at']];
+  const rows = [['Role', 'KPI', 'Cadence', 'Period start', 'Period end', 'Actual', 'Unit', 'Goal minimum', 'Goal maximum', 'Maximum exclusive', 'Numerator', 'Denominator', 'Recruitment sources', 'Updated at', 'Retention value source', 'Retention calculated at', 'Retention method']];
   for (const m of state.data.config.metrics.filter(m => m.active && (state.role === 'all' || m.roleId === state.role))) {
     const s = D.summary(m, state.data.entries, state.range), role = state.data.config.roles.find(r => r.id === m.roleId);
-    for (const p of s.points) { const record = state.data.entries[D.entryKey(m.roleId, m.cadence, p.start)]; rows.push([role.name, m.name, m.cadence, p.start, p.end, p.value, m.unit, p.goal.min, p.goal.max, p.goal.strict ? 'yes' : 'no', p.cell?.numerator, p.cell?.denominator, p.cell?.sources?.map(r => `${r.name}: ${r.count}`).join('; '), record?.updatedAt]); }
+    for (const p of s.points) { const record = state.data.entries[D.entryKey(m.roleId, m.cadence, p.start)]; rows.push([role.name, m.name, m.cadence, p.start, p.end, p.value, m.unit, p.goal.min, p.goal.max, p.goal.strict ? 'yes' : 'no', p.cell?.numerator, p.cell?.denominator, p.cell?.sources?.map(r => `${r.name}: ${r.count}`).join('; '), record?.updatedAt, record?.retentionSources?.[m.id]?.source, record?.retentionSources?.[m.id]?.calculatedAt, record?.retentionSources?.[m.id]?.method]); }
   }
   const csv = rows.map(row => row.map(v => { let s = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replaceAll('"', '""') + '"'; }).join(',')).join('\r\n');
   download(`amada-kpis-${state.range.start}-to-${state.range.end}.csv`, '\ufeff' + csv, 'text/csv;charset=utf-8'); toast('CSV exported with exact reporting periods and historical goals.');
@@ -487,6 +648,7 @@ function csvExport() {
 document.addEventListener('click', async event => {
   const button = event.target.closest('[data-action]'); if (!button || button.disabled) return;
   const { action, value } = button.dataset;
+  let ownsBusy = false;
   try {
     if (state.busy) return;
     if (action === 'tab') { if (!safeNavigate()) return; state.dirty = false; state.tab = value; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
@@ -495,11 +657,19 @@ document.addEventListener('click', async event => {
     if (action === 'role-entry') { closeModal(); state.tab = 'entry'; state.entryRole = value; state.cadence = button.dataset.cadence; state.entryStart = D.latestDue(state.cadence); render(); }
     if (action === 'entry-role') { if (!safeNavigate()) return; state.dirty = false; state.entryRole = value; entryView(); }
     if (action === 'cadence' || action === 'due') { if (!safeNavigate()) return; state.dirty = false; state.cadence = value; state.entryStart = D.latestDue(value); entryView(); }
+    if (action === 'refresh-retention') await loadRetentionDefaults({ refresh: true });
+    if (action === 'use-retention') {
+      const defaults = retentionCache.get(`${state.demo ? 'demo' : 'live'}/${state.entryStart.slice(0, 7)}`), c = defaults?.metrics[value];
+      if (c && !c.blocked) {
+        const form = $('#entry-form'); form.elements.namedItem(value + '__numerator').value = c.numerator; form.elements.namedItem(value + '__denominator').value = c.denominator;
+        $('#result-' + value).textContent = c.denominator ? D.format(c.rate, 'percent') : 'N/A'; retentionTouched.add(value); markDirty(); retentionHint(value, defaults);
+      }
+    }
     if (action === 'metric') metricModal(value);
     if (action === 'close-modal') closeModal();
     if (action === 'add-metric') editMetric();
     if (action === 'edit-metric') editMetric(value);
-    if (action === 'toggle-metric') { state.busy = true; const config = structuredClone(state.data.config), metric = config.metrics.find(m => m.id === value); metric.active = !metric.active; await persistConfig(config); adminView(); toast(metric.active ? 'KPI tracking resumed.' : 'KPI archived. Its reporting history is preserved.'); }
+    if (action === 'toggle-metric') { state.busy = true; ownsBusy = true; const config = structuredClone(state.data.config), metric = config.metrics.find(m => m.id === value); metric.active = !metric.active; await persistConfig(config); adminView(); toast(metric.active ? 'KPI tracking resumed.' : 'KPI archived. Its reporting history is preserved.'); }
     if (action === 'add-source') { const container = $('.source-rows[data-metric="' + value + '"]'); if ($$('.source-row', container).length >= 30) throw Error('Use at most 30 source channels.'); container.insertAdjacentHTML('beforeend', sourceRow({ name: '', count: '' })); markDirty(); }
     if (action === 'remove-source') { button.closest('.source-row').remove(); markDirty(); }
     if (action === 'reload') { if (!safeNavigate()) return; await load(); toast('Workspace refreshed.'); }
@@ -508,7 +678,7 @@ document.addEventListener('click', async event => {
     if (action === 'live') { if (!safeNavigate()) return; state.demo = false; state.dirty = false; history.replaceState(null, '', '/'); await load(); }
     if (action === 'csv') csvExport();
     if (action === 'backup') { download(`amada-workspace-backup-${D.today()}.json`, JSON.stringify({ ...state.data, exportedAt: new Date().toISOString(), demo: state.demo }, null, 2), 'application/json'); toast('Full workspace backup exported, including archived KPIs.'); }
-  } catch (e) { toast(e.message, true); } finally { state.busy = false; }
+  } catch (e) { toast(e.message, true); } finally { if (ownsBusy) state.busy = false; }
 });
 document.addEventListener('submit', async event => {
   const form = event.target; event.preventDefault();
@@ -541,6 +711,7 @@ document.addEventListener('input', event => {
   if (!event.target.closest('#entry-form')) return;
   markDirty();
   const field = event.target.closest('[data-kpi]'), m = state.data.config.metrics.find(m => m.id === field?.dataset.kpi);
+  if (m && isRetentionMetric(m)) { retentionTouched.add(m.id); retentionHint(m.id, retentionCache.get(`${state.demo ? 'demo' : 'live'}/${state.entryStart.slice(0, 7)}`)); }
   if (m?.kind === 'ratio') { const form = $('#entry-form'); const n = form.elements.namedItem(m.id + '__numerator').value, d = form.elements.namedItem(m.id + '__denominator').value; $('#result-' + m.id).textContent = n === '' || d === '' ? '—' : D.format(D.numeric(m, { numerator: Number(n), denominator: Number(d) }), m.unit); }
 });
 document.addEventListener('keydown', event => {

@@ -1,5 +1,6 @@
 import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
-import { defaultConfig, validateConfig, validateEntry, entryKey } from '../public/domain.js';
+import { defaultConfig, upgradeConfig, validateConfig, validateEntry, entryKey, retentionSources } from '../public/domain.js';
+import { AxisCareError, axisCareConfigured, getRetentionDefaults, retentionCacheKey } from './axiscare.mjs';
 const json = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...extra } });
 const safeEqual = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 const sign = (value, secret) => createHmac('sha256', secret).update(value).digest('base64url');
@@ -17,11 +18,11 @@ async function readBody(req) {
   if (Buffer.byteLength(raw) > 150000) throw Error('Request is too large.');
   try { return JSON.parse(raw); } catch { throw Error('Invalid JSON.'); }
 }
-export function createHandler({ getStore, env = process.env }) {
+export function createHandler({ getStore, env = process.env, fetchImpl = fetch }) {
   return async req => {
     try {
       const url = new URL(req.url), route = url.pathname;
-      if (!env.APP_ACCESS_CODE || env.APP_ACCESS_CODE.length < 4 || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: 'Workspace setup needed. Add APP_ACCESS_CODE (12+ characters) and SESSION_SECRET (32+ characters) in Netlify, then redeploy.', setup: true }, 503);
+      if (!env.APP_ACCESS_CODE || env.APP_ACCESS_CODE.length < 12 || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: 'Workspace setup needed. Add APP_ACCESS_CODE (12+ characters) and SESSION_SECRET (32+ characters) in Netlify, then redeploy.', setup: true }, 503);
       if (!['GET', 'POST', 'PUT', 'DELETE'].includes(req.method)) return json({ error: 'Method not allowed.' }, 405);
       if (req.method !== 'GET' && req.headers.get('origin') !== url.origin) return json({ error: 'This request must come from your workspace.' }, 403);
       if (route === '/api/session' && req.method === 'POST') {
@@ -34,7 +35,11 @@ export function createHandler({ getStore, env = process.env }) {
       if (!authenticated(req, env.SESSION_SECRET)) return json({ error: 'Enter the shared team access code to open this workspace.' }, 401);
       const store = getStore({ name: env.KPI_STORE_NAME || 'amada-kpi-v1', consistency: 'strong' });
       const configRecord = await store.getWithMetadata('configuration', { type: 'json' });
-      const config = configRecord?.data ?? defaultConfig();
+      const config = upgradeConfig(configRecord?.data ?? defaultConfig());
+      if (route === '/api/retention' && ['GET', 'POST'].includes(req.method)) {
+        const month = req.method === 'POST' ? (await readBody(req)).month : url.searchParams.get('month');
+        return json(await getRetentionDefaults({ store, env, month, refresh: req.method === 'POST', fetchImpl }));
+      }
       if (route === '/api/state' && req.method === 'GET') {
         const keys = [];
         for await (const page of store.list({ prefix: 'entries/', paginate: true })) keys.push(...page.blobs.map(b => b.key));
@@ -44,7 +49,7 @@ export function createHandler({ getStore, env = process.env }) {
           const records = await Promise.all(keys.slice(i, i + 12).map(async key => ({ key, record: await store.getWithMetadata(key, { type: 'json' }) })));
           for (const { key, record } of records) if (record) entries[key.slice('entries/'.length)] = { ...record.data, revision: record.etag };
         }
-        return json({ schemaVersion: 1, config, configRevision: configRecord?.etag ?? null, entries });
+        return json({ schemaVersion: 1, config, configRevision: configRecord?.etag ?? null, entries, integrations: { axisCareRetention: axisCareConfigured(env) } });
       }
       if (route === '/api/config' && req.method === 'PUT') {
         const body = await readBody(req);
@@ -63,13 +68,19 @@ export function createHandler({ getStore, env = process.env }) {
         if ((body.revision ?? null) !== (existing?.etag ?? null)) return json({ error: 'Someone updated this report. Your draft is still on screen. Copy it before reloading.' }, 409);
         const goals = { ...(existing?.data.goals ?? {}) };
         for (const m of config.metrics.filter(m => m.roleId === body.entry.roleId && m.cadence === body.entry.cadence)) if (!(m.id in goals)) goals[m.id] = structuredClone(m.goal);
-        const entry = { roleId: body.entry.roleId, cadence: body.entry.cadence, start: body.entry.start, values: body.entry.values, notes: body.entry.notes, goals, updatedAt: new Date().toISOString() };
+        let sources = {};
+        if (body.entry.roleId === 'recruiting' && body.entry.cadence === 'monthly' && axisCareConfigured(env)) {
+          const cachedDefaults = await store.getWithMetadata(retentionCacheKey(env, body.entry.start.slice(0, 7)), { type: 'json' });
+          sources = retentionSources(body.entry.values, cachedDefaults?.data);
+        }
+        const entry = { roleId: body.entry.roleId, cadence: body.entry.cadence, start: body.entry.start, values: body.entry.values, notes: body.entry.notes, goals, updatedAt: new Date().toISOString(), retentionSources: sources };
         const result = await store.setJSON(key, entry, existing ? { onlyIfMatch: existing.etag } : { onlyIfNew: true });
         if (!result.modified) return json({ error: 'Someone saved this report first. Copy your draft, reload, and reconcile the changes.' }, 409);
         return json({ entry: { ...entry, revision: result.etag } });
       }
       return json({ error: 'Endpoint not found.' }, 404);
     } catch (error) {
+      if (error instanceof AxisCareError) return json({ error: error.message }, error.status);
       if (error instanceof SyntaxError || /Invalid|must|cannot|need|check|use |Use |Enter |Archive|archive|Source|Keep |For a |Percentage|Send |too large|KPI|Goal|Description|Ratio|Quarterly|Percentages|Weeks|Source-of-hire/.test(error.message)) return json({ error: error.message }, 400);
       console.error('KPI API failed', error);
       return json({ error: 'The shared database is temporarily unavailable. Your draft is still on screen. Please try again.' }, 500);

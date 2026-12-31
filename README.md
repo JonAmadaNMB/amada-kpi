@@ -1,8 +1,8 @@
 # Amada Care Performance
 
-A dark, responsive KPI workspace for Amada Senior Care, North Myrtle Beach. Includes a dashboard, KPI entry by role, administration, animated SVG charts, period details, CSV exports, and JSON backups. All source code is included.
+A dark, responsive KPI workspace for Amada Senior Care, North Myrtle Beach. Includes a dashboard, KPI entry by role, administration, animated SVG charts, period details, CSV exports, and JSON backups. Version 1.1 adds calculated monthly workforce retention and milestone retention defaults from AxisCare. All source code is included.
 
-**Status:** Implemented and checked with automated tests. Not deployed. Live Netlify storage and visual mobile/desktop browser checks still need to be verified after deployment. This environment blocked local HTTP hosting and browser access to local files, so no visual-browser verification is claimed.
+**Status:** Implemented and checked with automated tests. Not deployed or connected to your live AxisCare account. Live AxisCare access, Netlify storage and visual mobile/desktop browser checks still need to be verified after deployment. This environment blocked local HTTP hosting and browser access to local files, so no visual-browser verification is claimed.
 
 ## 1. Try it first
 
@@ -16,7 +16,7 @@ npm run demo
 
 Open `http://127.0.0.1:5173/?demo=1`. No package installation is needed for this demo. Stop the local server with Control+C. Demo changes are stored in that browser's local storage. The HTML demo and local server have separate browser storage. When browser storage is unavailable, the demo operates in memory and resets when closed.
 
-The live app starts empty. Sample records are never inserted into the shared database.
+The live app starts empty. Sample records are never inserted into the shared database. Monthly Recruiting reports calculate sample retention defaults from fictional hire and termination dates; use the same screens to review or reapply defaults in the live app.
 
 ## 2. Add your attached logo
 
@@ -72,12 +72,42 @@ Netlify hosts the frontend, runs the API functions, and supplies the Blobs key/v
    Use a different value for the team access code. Never place either secret into frontend JavaScript or GitHub. The team code is entered once per browser session and lasts eight hours. There are no individual users, roles, or passwords to maintain.
 
 6. Trigger a new deployment after adding or changing environment variables. Until the two required variables are configured, the API stays closed and displays setup instructions.
-7. Open the project's **HTTPS** Netlify URL, enter the team access code, and create your first report.
+7. Open the project's **HTTPS** Netlify URL, enter the team access code, and create your first report. To enable automatic retention defaults, complete the optional AxisCare setup below.
 8. Open the same URL on a second device, enter the same code, and confirm the report is visible after refreshing. Test an edited goal and a report save before putting the app into regular use.
 
 **Deploy the full project, including functions. Uploading only `dist` with Netlify Drop will not install the backend.**
 
 The Free plan may cover a small team's usage, but free hosting has usage limits. Check the current [Netlify pricing](https://www.netlify.com/pricing/) and your usage dashboard. This is not a guarantee of unlimited free service.
+
+### Connect AxisCare for automatic retention defaults
+
+This integration is implemented, but agency credentials have not been supplied or tested live.
+
+1. Create an AxisCare API token with **Caregivers Read** permission. If API-token administration is unavailable in your account, ask AxisCare to enable API access.
+2. In **Netlify → project environment variables**, add the following server-only values, with Functions scope (or all scopes):
+
+   | Variable | Value |
+   | --- | --- |
+   | `AXISCARE_SITE_NUMBER` | The numeric site number from your AxisCare address, e.g. `12345` from `https://12345.axiscare.com` |
+   | `AXISCARE_API_TOKEN` | Your agency's read-only API token |
+   | `AXISCARE_API_VERSION` | Optional; defaults to `2026-02-06` |
+
+3. Redeploy the complete project. No credentials go into the frontend, source repository, or chat.
+4. Open **Enter KPIs → Recruiting → Monthly** and select a completed month. The app fetches caregiver records server-side, calculates retention, and fills only blank, untouched retention fields.
+5. Review the numerator, denominator, and displayed percentage. Save the report to update dashboard graphs. Enter counts directly for a manual adjustment, or choose **Use calculated value** to reapply a default.
+6. Compare one month's calculation with a known AxisCare roster before regular use. Verify that the API's unfiltered caregiver list includes terminated records and that hire/termination dates are maintained. Current active status is never used to exclude caregivers.
+
+Opening a report does **not** overwrite saved values. Values you start typing while an API request runs are also preserved. The **Refresh from AxisCare** button requests a new calculation and leaves existing counts in place until you explicitly choose to apply them. A completed report remains unchanged until you save it.
+
+The calculation includes **monthly workforce retention** and the existing **30-, 60-, 90-, 180-day, and one-year** milestone rates. The new monthly workforce KPI starts without a goal; set one in Administration if desired. Existing configurations automatically gain it while preserving their goals and report history.
+
+Calculations are cached for up to six hours per reporting month. Refresh bypasses the cache. Only aggregate counts, calculation timestamps, and data-quality counts are stored; caregiver names, IDs, contact details, and employment-date rows are not persisted or sent to the browser. Saved reports and CSV exports record whether their retention counts match the latest available AxisCare calculation or were entered manually.
+
+If the API is unavailable, incomplete, or has a pagination error, no partial defaults are applied. Missing/invalid hire dates block automatic defaults because the eligible denominator cannot be known. Missing termination dates on records labeled `Terminated`, invalid termination dates, and termination dates preceding hire dates block affected calculations. Correct the source records or enter verified counts manually. Inactive status by itself does not reduce retention.
+
+### Update an existing deployment
+
+Replace the project code with this version and redeploy on the **same Netlify site**, keeping `KPI_STORE_NAME`, your existing environment values, and any intentional local customizations. Shared reports stay in the same store. Add the AxisCare variables above to enable defaults. No data migration command or database reset is needed. Back up the workspace before merging code changes. If you previously changed the shared-code minimum in your deployed copy, retain that edit when merging this source update.
 
 ### Alternative: deploy from Terminal
 
@@ -121,7 +151,7 @@ CSV export includes the selected role filter, actual reporting periods, numerato
 - In a dashboard date range, a week belongs to the range when its **Saturday** falls inside it. A month belongs when its **last day** falls inside it. This avoids splitting or prorating weekly totals.
 - A prior-month view can therefore include a week beginning in the preceding month, while excluding a week ending in the next month. The interface and CSV show exact dates.
 - Goal comparison totals include reported periods only. Missing periods stay blank and reduce coverage; they never become zeros. A goal-met result with incomplete coverage does not imply all periods were reported.
-- Percentage metrics use eligible numerator/denominator counts. Across months or weeks, totals are divided to calculate a weighted rate. A zero denominator produces no percentage.
+- Percentage metrics use eligible numerator/denominator counts. Across months or weeks, totals are divided to calculate a weighted rate. A zero denominator produces no percentage; an explicitly saved 0/0 counts as reported with no eligible observations.
 - Average contacts/day and average time to hire are also weighted from totals and counts.
 - New reporting periods capture their current goal when first saved. Editing a saved report retains its existing goal snapshot. Changing settings does not rewrite earlier goals.
 - Where non-additive goals change during the selected range, the combined card is labeled Tracking and the exact historical targets appear in its detail table.
@@ -131,7 +161,7 @@ CSV export includes the selected role filter, actual reporting periods, numerato
 
 ## 6. Starting KPI definitions
 
-Where you did not specify a cadence, these are editable starting assumptions. Contacts/day uses a minimum of 10 and stretch goal of 15; exceeding 15 still meets the goal. The two references to 90 days / 3 months retention are one measure.
+Where you did not specify a cadence, these are editable starting assumptions. Contacts/day uses a minimum of 10 and stretch goal of 15; exceeding 15 still meets the goal. The two references to 90 days / 3 months retention are one measure. Milestones labeled 90 and 180 days use exact elapsed days; one-year retention uses the first calendar anniversary.
 
 | Role | KPI | Entry cadence | Starting goal |
 | --- | --- | --- | --- |
@@ -153,10 +183,11 @@ Where you did not specify a cadence, these are editable starting assumptions. Co
 | RN / Client Care Coordinator | RN assessments | Weekly | None yet |
 | RN / Client Care Coordinator | Hours added | Weekly | None yet |
 | Recruiter & Retention Manager | Caregivers hired | Monthly | At least 16 |
+| Recruiter & Retention Manager | Monthly workforce retention | Monthly | None yet |
 | Recruiter & Retention Manager | 30-day retention | Monthly | At least 50% |
 | Recruiter & Retention Manager | 60-day retention | Monthly | At least 45% |
-| Recruiter & Retention Manager | 90-day / 3-month retention | Monthly | At least 20% |
-| Recruiter & Retention Manager | 6-month retention | Monthly | At least 15% |
+| Recruiter & Retention Manager | 90-day retention | Monthly | At least 20% |
+| Recruiter & Retention Manager | 180-day retention | Monthly | At least 15% |
 | Recruiter & Retention Manager | 1-year retention | Monthly | At least 13% |
 | Recruiter & Retention Manager | Source of hire | Monthly | Hires by channel |
 | Recruiter & Retention Manager | Contacts & engagement interactions | Weekly | At least 30 |
@@ -167,7 +198,17 @@ Where you did not specify a cadence, these are editable starting assumptions. Co
 | Recruiter & Retention Manager | Hiring events | Monthly | At least 1 |
 | Recruiter & Retention Manager | Retention events | Monthly, quarterly rollup | None yet |
 
-Retention denominators must include only the hire cohort eligible for that milestone, with a new cohort each month. For example, count the hires reaching day 30 during November, and how many were still active on day 30. Do not count the same eligible hire repeatedly in later months. This app records cohort totals; it does not calculate employment anniversaries from individual employee records.
+Retention is calculated from **hire dates and formal termination dates**. Current active/inactive flags are ignored.
+
+- **Monthly workforce retention:** caregivers employed before this month began who remain through month-end, divided by the workforce employed at the end of the previous month. Excludes all new hires during the reporting month, including day-one hires. A termination on the first or last day of this month counts as a monthly loss. Example: 30 beginning caregivers and 3 formal terminations gives 27/30 = 90%; new hires do not inflate that percentage.
+- **Milestone retention:** include all hires whose 30th, 60th, 90th, 180th day, or first calendar anniversary falls in the reporting month, including those who left earlier. Count the ones whose termination date is absent or later than that milestone. Someone who leaves on day 120 passes 90-day retention and fails 180-day retention.
+- A termination on the milestone date counts as not retained through that milestone. The implementation treats termination dates as the effective loss date.
+- A February 29 hire reaches the first calendar anniversary on February 28 of the next year. Calendar-year retention is not hard-coded as 365 elapsed days.
+- No eligible caregivers produces 0/0 and no percentage, not a false 0% or 100%. The field explains that it is not applicable.
+- Rehire history needs separate, accurate employment periods. The current caregiver API supplies one hire/termination pair per record, so overwritten historical employment periods cannot be reconstructed. Conflicting or reversed dates require review.
+- A dashboard range spanning several months shows a denominator-weighted average of the monthly rates. For the overall monthly KPI, this is a weighted monthly retention rate, not a cumulative annual workforce-retention rate.
+
+With AxisCare connected, these counts become editable defaults when a monthly Recruiting report opens. Without it, the same fields accept manually verified cohort totals.
 
 Conversion measures use the same assessment cohort for numerator and denominator. The care and marketing conversion rates are independent entries; reconcile them as a team if they describe the same assessments.
 
@@ -179,7 +220,7 @@ Source-of-hire counts must equal the month's caregivers hired when both are repo
 - Backend: Netlify Function, Node 22, `@netlify/blobs` pinned at `11.1.9`.
 - Storage: site-wide Blobs store, strong reads, one key per role/cadence/period, plus a configuration key. Data survives normal production redeployments of the same Netlify site. Deleting the site/store removes data.
 - Conditional writes use ETags. If two people edit the same report/settings, the second save receives a conflict instead of silently overwriting the first. Different reports use independent keys.
-- This is a small-team aggregate KPI store, not a transactional payroll system. No patient or caregiver records are required. Keep names and clinical details out of free-text notes.
+- This is a small-team aggregate KPI store, not a transactional payroll system. No patient or caregiver rows need to be entered into this app. The optional AxisCare calculation reads caregiver dates server-side and stores aggregate results only. Keep names and clinical details out of free-text notes.
 - API authentication uses an eight-hour signed HttpOnly, Secure, SameSite cookie. The shared code and session secret stay server-side. Mutations require the same origin; the API validates all values independently of the browser. A code-defined rate limit is included; confirm it appears in Netlify's deploy logs.
 - To revoke current sessions immediately, change `SESSION_SECRET` and redeploy. Changing only `APP_ACCESS_CODE` affects future unlocks; existing sessions remain valid until their eight-hour expiry.
 - Deploy previews on the same site can share site-wide Blobs. Use a separate staging site or distinct `KPI_STORE_NAME` and separate secrets for development.
@@ -195,7 +236,7 @@ npm run build   # Copy frontend to dist and automatically select your supplied l
 npm run demo    # Local sample-data server
 ```
 
-The tests cover calendar/year boundaries, timezone handling, weighted rates, missing/zero data, census snapshots, annual totals, payroll caps, source reconciliation, historical goals, API access, invalid input, conflicting saves, and rendering all three views and metric detail dialogs. They use a mock Blobs store; they do not verify a live Netlify deployment or browser layout. The source package intentionally excludes installed dependencies and generated `dist` files.
+The tests cover calendar/year boundaries, timezone handling, weighted rates, missing/zero data, census snapshots, annual totals, payroll caps, source reconciliation, historical goals, API access, invalid input, conflicting saves, and rendering all three views and metric detail dialogs. The retention tests additionally cover inactive-versus-terminated records, exact milestone boundaries, calendar-year/leap-day anniversaries, monthly workforce cohorts, blank-only prefill, manual overrides, in-flight edits, report switching, optional credentials, safe pagination, aggregate-only caching, and saved calculation provenance. They use mock Blobs and AxisCare responses; they do not verify a live AxisCare/Netlify connection or browser layout. The source package intentionally excludes installed dependencies and generated `dist` files.
 
 Official deployment references checked during development:
 
@@ -218,4 +259,7 @@ Official deployment references checked during development:
 | An average or percentage is blank | Check the denominator; zero eligible observations produce no result. |
 | A saved report still shows an old goal | This preserves the goal captured for that period. New periods use the new goal. |
 | Data appears missing after a site change | Confirm the same Netlify site and `KPI_STORE_NAME` are being used. Demo data is separate. |
+| Retention defaults do not load | Set the optional AxisCare variables and redeploy; check read access and the API token. Manual entry remains available. |
+| Retention defaults say records need review | Correct missing/invalid hire or formal termination dates, then refresh. Affected defaults stay unchanged. |
+| A calculated value did not replace a saved value | This preserves your saved/manual entry. Use **Use calculated value** to replace it explicitly. |
 | Source-of-hire save is blocked | Source counts must equal the month's hires when both fields are provided. |
