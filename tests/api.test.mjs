@@ -28,6 +28,32 @@ test('shared API requires server setup and authenticated access', async () => {
   assert.equal((await handler(request('state'))).status, 401);
   assert.equal((await handler(request('session', 'POST', { code: 'wrong' }))).status, 401);
 });
+test('a short shared access code authenticates without changing the session-secret requirement', async () => {
+  for (const code of ['x', 'care']) {
+    const shortEnv = { APP_ACCESS_CODE: code, SESSION_SECRET: env.SESSION_SECRET };
+    const handler = createHandler({ getStore: memoryStore, env: shortEnv });
+    const request = new Request('https://care.example/api/session', { method: 'POST', headers: { Origin: 'https://care.example', 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+    const response = await handler(request);
+    assert.equal(response.status, 200); assert.ok(response.headers.get('set-cookie').includes('HttpOnly'));
+  }
+});
+test('setup failures identify only missing or invalid settings and never echo credential values', async () => {
+  const cases = [
+    { config: { SESSION_SECRET: env.SESSION_SECRET }, expected: [{ key: 'APP_ACCESS_CODE', reason: 'missing or blank' }] },
+    { config: { APP_ACCESS_CODE: '   ', SESSION_SECRET: env.SESSION_SECRET }, expected: [{ key: 'APP_ACCESS_CODE', reason: 'missing or blank' }] },
+    { config: { APP_ACCESS_CODE: 'care' }, expected: [{ key: 'SESSION_SECRET', reason: 'missing or blank' }] },
+    { config: { APP_ACCESS_CODE: 'care', SESSION_SECRET: 's'.repeat(31) }, expected: [{ key: 'SESSION_SECRET', reason: 'must contain at least 32 characters' }] }
+  ];
+  for (const { config, expected } of cases) {
+    const handler = createHandler({ getStore: () => { throw Error('Storage must not be accessed during setup failure.'); }, env: config });
+    const response = await handler(new Request('https://care.example/api/state'));
+    assert.equal(response.status, 503);
+    const body = await response.json(); assert.equal(body.setup, true); assert.deepEqual(body.configurationIssues, expected);
+    const serialized = JSON.stringify(body);
+    if (config.SESSION_SECRET) assert.ok(!serialized.includes(config.SESSION_SECRET));
+    assert.ok(!body.error.includes('12+'));
+  }
+});
 test('session cookie is protected; cross-origin mutations and forged cookies fail', async () => {
   const { handler, request, cookie } = await fixture();
   const login = await handler(request('session', 'POST', { code: env.APP_ACCESS_CODE }));

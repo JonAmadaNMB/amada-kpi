@@ -22,7 +22,11 @@ export function createHandler({ getStore, env = process.env, fetchImpl = fetch }
   return async req => {
     try {
       const url = new URL(req.url), route = url.pathname;
-      if (!env.APP_ACCESS_CODE || env.APP_ACCESS_CODE.length < 4 || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: 'Workspace setup needed. Add APP_ACCESS_CODE (12+ characters) and SESSION_SECRET (32+ characters) in Netlify, then redeploy.', setup: true }, 503);
+      const configurationIssues = [];
+      if (typeof env.APP_ACCESS_CODE !== 'string' || !env.APP_ACCESS_CODE.trim()) configurationIssues.push({ key: 'APP_ACCESS_CODE', reason: 'missing or blank' });
+      if (typeof env.SESSION_SECRET !== 'string' || !env.SESSION_SECRET.trim()) configurationIssues.push({ key: 'SESSION_SECRET', reason: 'missing or blank' });
+      else if (env.SESSION_SECRET.length < 32) configurationIssues.push({ key: 'SESSION_SECRET', reason: 'must contain at least 32 characters' });
+      if (configurationIssues.length) return json({ error: `Workspace setup needed: ${configurationIssues.map(issue => `${issue.key} ${issue.reason}`).join('; ')}. Check the values for this deploy context and Functions scope in Netlify, then redeploy.`, setup: true, configurationIssues }, 503);
       if (!['GET', 'POST', 'PUT', 'DELETE'].includes(req.method)) return json({ error: 'Method not allowed.' }, 405);
       if (req.method !== 'GET' && req.headers.get('origin') !== url.origin) return json({ error: 'This request must come from your workspace.' }, 403);
       if (route === '/api/session' && req.method === 'POST') {

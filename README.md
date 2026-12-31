@@ -1,6 +1,6 @@
 # Amada Care Performance
 
-A dark, responsive KPI workspace for Amada Senior Care, North Myrtle Beach. Includes a dashboard, KPI entry by role, administration, animated SVG charts, period details, CSV exports, and JSON backups. Version 1.1 adds calculated monthly workforce retention and milestone retention defaults from AxisCare. All source code is included.
+A dark, responsive KPI workspace for Amada Senior Care, North Myrtle Beach. Includes a dashboard, KPI entry by role, administration, animated SVG charts, period details, CSV exports, and JSON backups. Version 1.1 adds calculated monthly workforce retention and milestone retention defaults from AxisCare. Version 1.1.1 allows any nonblank shared access code and reports exactly which setup setting needs attention. All source code is included.
 
 **Status:** Implemented and checked with automated tests. Not deployed or connected to your live AxisCare account. Live AxisCare access, Netlify storage and visual mobile/desktop browser checks still need to be verified after deployment. This environment blocked local HTTP hosting and browser access to local files, so no visual-browser verification is claimed.
 
@@ -59,7 +59,7 @@ Netlify hosts the frontend, runs the API functions, and supplies the Blobs key/v
 
    | Variable | What to enter |
    | --- | --- |
-   | `APP_ACCESS_CODE` | A long, unique code shared with your team; minimum 12 characters |
+   | `APP_ACCESS_CODE` | Your shared team access code; any nonblank value is accepted |
    | `SESSION_SECRET` | A random secret of at least 32 characters; keep this in Netlify |
    | `KPI_STORE_NAME` | Optional; defaults to `amada-kpi-v1` |
 
@@ -78,6 +78,12 @@ Netlify hosts the frontend, runs the API functions, and supplies the Blobs key/v
 **Deploy the full project, including functions. Uploading only `dist` with Netlify Drop will not install the backend.**
 
 The Free plan may cover a small team's usage, but free hosting has usage limits. Check the current [Netlify pricing](https://www.netlify.com/pricing/) and your usage dashboard. This is not a guarantee of unlimited free service.
+
+### Shared access-code setup
+
+In version 1.1.1, `APP_ACCESS_CODE` accepts any nonblank shared code. The old 12-character check has been removed from both the form and API. `SESSION_SECRET` is a separate setting and still needs at least 32 characters for signing the session cookie.
+
+A setup error identifies the exact variable that is missing, blank, or too short without displaying its value. In Netlify, ensure the variables have values in the context you are opening (usually **Production**) and include **Functions** scope when scopes are selectable. Variables listed only for Builds, or values supplied only for a preview/development context, will not configure the production function. Environment changes require a new deployment; refreshing an older deploy does not apply them.
 
 ### Connect AxisCare for automatic retention defaults
 
@@ -107,7 +113,7 @@ If the API is unavailable, incomplete, or has a pagination error, no partial def
 
 ### Update an existing deployment
 
-Replace the project code with this version and redeploy on the **same Netlify site**, keeping `KPI_STORE_NAME`, your existing environment values, and any intentional local customizations. Shared reports stay in the same store. Add the AxisCare variables above to enable defaults. No data migration command or database reset is needed. Back up the workspace before merging code changes. If you previously changed the shared-code minimum in your deployed copy, retain that edit when merging this source update.
+Replace the project code with this version and redeploy on the **same Netlify site**, keeping `KPI_STORE_NAME`, your existing environment values, and any intentional local customizations. Shared reports stay in the same store. Add the AxisCare variables above to enable defaults. No data migration command or database reset is needed. Back up the workspace before merging code changes. Version 1.1.1 removes the 12-character access-code minimum from both the form and API. A nonblank shared code is required; SESSION_SECRET still requires at least 32 characters.
 
 ### Alternative: deploy from Terminal
 
@@ -250,7 +256,7 @@ Official deployment references checked during development:
 
 | Symptom | What to check |
 | --- | --- |
-| “Workspace setup needed” | Add both required environment variables with Functions scope, then redeploy. |
+| “Workspace setup needed” | The message now names the setting that is missing, blank, or too short. APP_ACCESS_CODE accepts any nonblank code. SESSION_SECRET needs 32+ characters. Verify the Production context and Functions scope (or all scopes), then create a new deployment. |
 | Logo is still a placeholder | Ensure the exact path is `public/amada-logo.webp`, commit the file, and rebuild. |
 | API does not run / response is HTML | Deploy the complete project with functions; do not upload only the static folder. |
 | Session does not stay unlocked | Use the HTTPS production URL and allow first-party cookies. |

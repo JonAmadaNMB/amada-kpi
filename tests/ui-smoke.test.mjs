@@ -13,7 +13,7 @@ test('all three views and every KPI detail render without runtime errors', async
   const context = { D, BRAND_LOGO: '/amada-logo-placeholder.svg', document, localStorage, URLSearchParams, location: { search: '?demo=1' }, crypto: webcrypto, structuredClone, console, setTimeout: () => 0, clearTimeout() {}, window: { addEventListener() {} } };
   const app = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*;\n/gm, '');
   const instance = vm.createContext(context);
-  vm.runInContext(app + '\nglobalThis.ui = { state, render, entryView, adminView, metricModal };', instance);
+  vm.runInContext(app + '\nglobalThis.ui = { state, render, entryView, adminView, metricModal, gate };', instance);
   assert.match(node('#main').innerHTML, /Every role/);
   assert.equal((node('#main').innerHTML.match(/class="metric-card reveal"/g) ?? []).length, D.defaultConfig().metrics.length);
   for (const role of D.ROLES) for (const cadence of ['weekly', 'monthly']) {
@@ -22,4 +22,7 @@ test('all three views and every KPI detail render without runtime errors', async
   }
   context.ui.adminView(); assert.match(node('#main').innerHTML, /KPIs & targets/);
   for (const m of D.defaultConfig().metrics) { context.ui.metricModal(m.id); assert.match(node('#modal-root').innerHTML, /role="dialog"/); }
+  context.ui.gate({ status: 401 });
+  assert.match(node('#app').innerHTML, /id="code"[^>]*required/);
+  assert.doesNotMatch(node('#app').innerHTML, /minlength=/);
 });
