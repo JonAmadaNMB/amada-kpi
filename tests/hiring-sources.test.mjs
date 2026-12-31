@@ -50,3 +50,29 @@ test('hire/source provenance records matching aggregates and manual overrides in
   assert.equal(info.hired.source, 'AxisCare'); assert.equal(info.sources.source, 'AxisCare'); assert.equal(info.sources.method, 'hire-date-referrals-v1');
   const override = D.retentionSources({ sources: { sources: [{ name: 'Other', count: 1 }] } }, defaults); assert.equal(override.sources.source, 'Manual entry');
 });
+test('weekly hiring includes Sunday and Saturday across a year boundary and ignores current employment status', () => {
+  const rows = [hired(1, '2023-12-30', 'Exclude'), hired(2, '2023-12-31', 'Indeed', '', { status: { label: 'Terminated' }, terminationDate: '2024-01-01' }), hired(3, '2024-01-06', 'SC Works', '', { status: { label: 'Inactive' } }), hired(4, '2024-01-07', 'Exclude')];
+  const result = D.calculateWeeklyHiringDefaults(rows, '2023-12-31');
+  assert.equal(result.start, '2023-12-31'); assert.equal(result.end, '2024-01-06'); assert.equal(result.hiring.totalHired, 2);
+  assert.deepEqual(result.hiring.sources, [{ name: 'Indeed', count: 1 }, { name: 'SC Works', count: 1 }]);
+  assert.throws(() => D.calculateWeeklyHiringDefaults(rows, '2024-01-01'), /Sunday/);
+});
+test('selected-date source counts include only hires inside both boundaries, without report duplication', () => {
+  const rows = [hired(1, '2024-04-09', 'Excluded'), hired(2, '2024-04-10', 'Indeed'), hired(3, '2024-04-20', 'indeed'), hired(4, '2024-04-21', 'Excluded')];
+  const result = D.calculateHiring(rows, { start: '2024-04-10', end: '2024-04-20' });
+  assert.equal(result.totalHired, 2); assert.deepEqual(result.sources, [{ name: 'Indeed', count: 2 }]);
+  assert.throws(() => D.calculateHiring(rows, { start: '2024-04-20', end: '2024-04-10' }), /Invalid/);
+});
+test('weekly source totals reconcile separately and weekly migration preserves monthly goals and old reports', () => {
+  const old = D.defaultConfig(); old.version = 2; old.metrics = old.metrics.filter(m => !m.id.endsWith('-weekly'));
+  old.metrics.find(m => m.id === 'hired').goal.min = 25;
+  const upgraded = D.upgradeConfig(old);
+  assert.deepEqual(D.upgradeConfig(upgraded), upgraded);
+  assert.equal(upgraded.metrics.find(m => m.id === 'hired').cadence, 'monthly');
+  assert.equal(upgraded.metrics.find(m => m.id === 'hired').goal.min, 25);
+  assert.equal(upgraded.metrics.find(m => m.id === 'hired-weekly').goal.min, null);
+  const entry = { roleId: 'recruiting', cadence: 'weekly', start: '2024-04-07', notes: '', values: { 'hired-weekly': { value: 2 }, 'sources-weekly': { sources: [{ name: 'Indeed', count: 1 }] } } };
+  assert.throws(() => D.validateEntry(entry, upgraded, '2025-01-01'), /Source-of-hire totals/);
+  entry.values['sources-weekly'].sources[0].count = 2;
+  assert.doesNotThrow(() => D.validateEntry(entry, upgraded, '2025-01-01'));
+});

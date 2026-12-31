@@ -12,21 +12,21 @@ async function fixture(fetchImpl) {
   const nodes = new Map(), fields = new Map(), listeners = new Map();
   const input = initial => { let value = String(initial); return { get value() { return value; }, set value(next) { value = String(next); } }; };
   for (const id of D.RETENTION_IDS) for (const suffix of ['numerator', 'denominator']) fields.set(id + '__' + suffix, input(''));
-  fields.set('hired__value', input('')); fields.set('notes', input(''));
+  fields.set('hired__value', input('')); fields.set('hired-weekly__value', input('')); fields.set('engagement__value', input('')); fields.set('notes', input(''));
   const node = selector => { if (!nodes.has(selector)) nodes.set(selector, { innerHTML: '', value: '', textContent: '', isConnected: true, classList: { add() {}, remove() {} }, focus() {} }); return nodes.get(selector); };
   let sourceRows = [];
   const setSourceRows = rows => { sourceRows = rows.map(row => { const name = input(row.name), count = input(row.count); return { querySelector: selector => selector.includes('"name"') ? name : count }; }); };
   setSourceRows([{ name: '', count: '' }]);
-  const container = node('.source-rows[data-metric="sources"]');
+
   const decode = value => value.replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
-  Object.defineProperty(container, 'innerHTML', { get: () => '', set: html => {
+  for (const id of ['sources', 'sources-weekly']) Object.defineProperty(node('.source-rows[data-metric="' + id + '"]'), 'innerHTML', { get: () => '', set: html => {
     const rows = [...html.matchAll(/<div class="source-row">([\s\S]*?)<\/div>/g)].map(match => ({ name: decode(match[1].match(/data-source="name" value="([^"]*)"/)[1]), count: match[1].match(/data-source="count" value="([^"]*)"/)[1] })); setSourceRows(rows);
   } });
   node('#entry-form').elements = { namedItem: key => fields.get(key) ?? null, notes: fields.get('notes') };
-  const document = { querySelector: node, querySelectorAll: selector => selector === '.source-rows[data-metric="sources"] .source-row' ? sourceRows : [], addEventListener: (type, fn) => listeners.set(type, fn), body: node('body'), activeElement: node('active') };
+  const document = { querySelector: node, querySelectorAll: selector => /^\.source-rows\[data-metric="sources(?:-weekly)?"\] \.source-row$/.test(selector) ? sourceRows : [], addEventListener: (type, fn) => listeners.set(type, fn), body: node('body'), activeElement: node('active') };
   const context = vm.createContext({ D, BRAND_LOGO: '/amada-logo-placeholder.svg', document, localStorage: { getItem: () => null, setItem() {} }, URLSearchParams, location: { search: '?demo=1' }, crypto: webcrypto, structuredClone, console, fetch: fetchImpl, setTimeout: () => 0, clearTimeout() {}, window: { addEventListener() {} } });
   const app = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*;\n/gm, '');
-  vm.runInContext(app + '\nglobalThis.ui = { state, entryView, loadRetentionDefaults, getEntryDraft, currentSourceRows };', context);
+  vm.runInContext(app + '\nglobalThis.ui = { state, entryView, loadRetentionDefaults, getEntryDraft, currentSourceRows, dashboard, loadDashboardSources, sourcesChart };', context);
   const ui = context.ui;
   Object.assign(ui.state, { demo: false, tab: 'entry', entryRole: 'recruiting', cadence: 'monthly', entryStart: '2024-04-01', dirty: false });
   return { ui, node, fields, listeners, setSourceRows };
@@ -112,4 +112,81 @@ test('a month with no hires saves an explicit empty source list and zero hires',
   f.ui.entryView(); await settle();
   const entry = f.ui.getEntryDraft(); assert.equal(entry.values.hired.value, 0); assert.equal(entry.values.sources.sources.length, 0);
   assert.doesNotThrow(() => D.validateEntry(entry, D.defaultConfig(), '2025-01-01'));
+});
+const weeklyDefaults = (start = '2024-04-07', count = 3) => ({ ...D.calculateWeeklyHiringDefaults([{ id: 1, hireDate: start, referredBy: { name: 'Indeed' } }], start), configured: true, source: 'AxisCare', calculatedAt: new Date().toISOString(), hiring: { ...withHiring('2024-04').hiring, totalHired: count, sources: count ? [{ name: 'Indeed', count }] : [], sourceCount: count ? 1 : 0 } });
+test('weekly hiring fields call the Sunday–Saturday endpoint, prefill, and save coherent source rows', async () => {
+  let requested;
+  const f = await fixture(async path => { requested = path; return new Response(JSON.stringify(weeklyDefaults())); });
+  Object.assign(f.ui.state, { cadence: 'weekly', entryStart: '2024-04-07' });
+  f.ui.entryView(); await settle();
+  assert.equal(requested, '/api/hiring?cadence=weekly&start=2024-04-07&end=2024-04-13');
+  assert.equal(f.fields.get('hired-weekly__value').value, '3'); assert.equal(f.fields.get('hired__value').value, '');
+  const entry = f.ui.getEntryDraft();
+  assert.equal(entry.values['hired-weekly'].value, 3); assert.equal(entry.values['sources-weekly'].sources[0].count, 3);
+  assert.doesNotThrow(() => D.validateEntry(entry, D.defaultConfig(), '2025-01-01'));
+});
+test('weekly default refresh preserves a saved zero and a source edited while the response is pending', async () => {
+  let resolve;
+  const f = await fixture(() => new Promise(r => { resolve = r; }));
+  Object.assign(f.ui.state, { cadence: 'weekly', entryStart: '2024-04-07' });
+  f.fields.get('hired-weekly__value').value = '0';
+  f.ui.entryView(); f.setSourceRows([{ name: 'Manual', count: '0' }]);
+  f.listeners.get('input')({ target: { closest: selector => selector === '#entry-form' ? f.node('#entry-form') : { dataset: { kpi: 'sources-weekly' } } } });
+  resolve(new Response(JSON.stringify(weeklyDefaults()))); await settle();
+  assert.equal(f.fields.get('hired-weekly__value').value, '0'); assert.equal(f.ui.currentSourceRows()[0].name, 'Manual');
+  assert.match(f.node('#hiring-info-hired-weekly').innerHTML, /Use calculated value/);
+});
+test('a zero-hire week is serialized as zero hires and an explicit empty source list', async () => {
+  const f = await fixture(async () => new Response(JSON.stringify(weeklyDefaults('2024-04-07', 0))));
+  Object.assign(f.ui.state, { cadence: 'weekly', entryStart: '2024-04-07' });
+  f.ui.entryView(); await settle();
+  const entry = f.ui.getEntryDraft(); assert.equal(entry.values['hired-weekly'].value, 0); assert.equal(entry.values['sources-weekly'].sources.length, 0);
+});
+test('late weekly responses cannot populate a later week or a monthly report', async () => {
+  const pending = [];
+  const f = await fixture(() => new Promise(resolve => pending.push(resolve)));
+  Object.assign(f.ui.state, { cadence: 'weekly', entryStart: '2024-04-07' }); f.ui.entryView();
+  f.ui.state.entryStart = '2024-04-14'; f.ui.entryView();
+  pending[0](new Response(JSON.stringify(weeklyDefaults()))); await settle();
+  assert.equal(f.fields.get('hired-weekly__value').value, '');
+  Object.assign(f.ui.state, { cadence: 'monthly', entryStart: '2024-04-01' }); f.ui.entryView();
+  pending[1](new Response(JSON.stringify(weeklyDefaults('2024-04-14', 9)))); await settle();
+  assert.equal(f.fields.get('hired__value').value, '');
+  pending[2](new Response(JSON.stringify(withHiring('2024-04')))); await settle(); assert.equal(f.fields.get('hired__value').value, '3');
+});
+test('dashboard ignores a stale date-range response and displays every source count with escaped labels', async () => {
+  const pending = [], paths = [];
+  const f = await fixture(path => { paths.push(path); return new Promise(resolve => pending.push(resolve)); });
+  Object.assign(f.ui.state, { tab: 'dashboard', range: { start: '2024-04-01', end: '2024-04-30' } });
+  f.ui.dashboard(); f.ui.state.range = { start: '2024-05-10', end: '2024-05-20' }; f.ui.dashboard();
+  pending[0](new Response(JSON.stringify(withHiring('2024-04', [{ name: 'STALE', count: 99 }])))); await settle();
+  assert.doesNotMatch(f.node('#hiring-source-chart').innerHTML, /STALE/);
+  const rows = Array.from({ length: 8 }, (_, i) => ({ name: i === 7 ? '<Channel eight>' : 'Channel ' + i, count: i + 1 }));
+  pending[1](new Response(JSON.stringify(withHiring('2024-05', rows)))); await settle();
+  const html = f.node('#hiring-source-chart').innerHTML;
+  assert.equal((html.match(/class="channel-row"/g) ?? []).length, 8);
+  assert.match(html, /&lt;Channel eight&gt;/); assert.match(html, /<strong>36<\/strong>/);
+  assert.match(html, /AxisCare · hire dates within the selected range/);
+  assert.equal(paths[1], '/api/hiring?start=2024-05-10&end=2024-05-20');
+});
+test('blocked hiring never renders partial counts as a complete dashboard result', async () => {
+  const result = withHiring('2024-04'); result.hiring.blocked = true; result.hiring.reasons = ['Hire dates require review.'];
+  const f = await fixture(async () => new Response(JSON.stringify(result)));
+  Object.assign(f.ui.state, { tab: 'dashboard', range: { start: '2024-04-01', end: '2024-04-30' } });
+  f.ui.dashboard(); await settle();
+  assert.match(f.node('#hiring-source-chart').innerHTML, /Source totals are withheld/);
+  assert.doesNotMatch(f.node('#hiring-source-chart').innerHTML, /class="channel-row"/);
+});
+test('saved-report fallback uses one cadence and never adds overlapping weekly and monthly source totals', async () => {
+  const f = await fixture(async () => new Response('{}'));
+  f.ui.state.range = { start: '2024-04-01', end: '2024-04-30' };
+  f.ui.state.data.entries = {
+    'recruiting/monthly/2024-04-01': { values: { sources: { sources: [{ name: 'Indeed', count: 10 }] } } },
+    'recruiting/weekly/2024-04-07': { values: { 'sources-weekly': { sources: [{ name: 'Indeed', count: 3 }] } } }
+  };
+  let html = f.ui.sourcesChart();
+  assert.match(html, /<strong>10<\/strong>/); assert.match(html, /Saved monthly reports/); assert.doesNotMatch(html, /<strong>13<\/strong>/);
+  f.ui.state.range = { start: '2024-04-07', end: '2024-04-13' };
+  html = f.ui.sourcesChart();
+  assert.match(html, /<strong>3<\/strong>/); assert.match(html, /Saved weekly reports/);
 });

@@ -56,21 +56,29 @@ function metric(id, roleId, name, cadence, unit, target, extra = {}) {
 export const RETENTION_IDS = ['monthly-retention', 'retention-30', 'retention-60', 'retention-90', 'retention-180', 'retention-365'];
 export const MAX_SOURCE_CHANNELS = 200;
 export const MAX_SOURCE_NAME_LENGTH = 200;
+export const hiringFieldIds = cadence => cadence === 'weekly' ? { hired: 'hired-weekly', sources: 'sources-weekly' } : { hired: 'hired', sources: 'sources' };
+export function weeklyHiringMetrics() {
+  return [
+    metric('hired-weekly', 'recruiting', 'Caregivers hired · weekly', 'weekly', 'count', goal(), { description: 'AxisCare hire dates from Sunday through Saturday, including caregivers who later left. The monthly hiring goal remains separate.' }),
+    metric('sources-weekly', 'recruiting', 'Source of hire · weekly', 'weekly', 'count', goal(), { kind: 'sources', description: 'Referral sources for the same Sunday–Saturday hires. Source counts must equal weekly caregivers hired when both are reported.' })
+  ];
+}
 export function monthlyRetentionMetric() {
   return metric('monthly-retention', 'recruiting', 'Monthly workforce retention', 'monthly', 'percent', goal(), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Beginning-of-month caregivers retained through month-end', denominatorLabel: 'Caregivers employed before the month began', description: 'Formal termination dates only. Tracks the beginning workforce through month-end; excludes new hires during this month. No goal is set yet.' });
 }
 export function upgradeConfig(input) {
   const config = structuredClone(input);
   if (!config.metrics.some(m => m.id === 'monthly-retention')) config.metrics.push(monthlyRetentionMetric());
+  for (const m of weeklyHiringMetrics()) if (!config.metrics.some(existing => existing.id === m.id)) config.metrics.push(m);
   for (const m of config.metrics) if (RETENTION_IDS.includes(m.id)) {
     if (m.numeratorLabel === 'Caregivers still active at milestone') m.numeratorLabel = 'Caregivers retained through the milestone';
     if (m.description === 'Only include hires who have reached this milestone. Use a new eligible cohort each month; do not repeatedly count the same hires.') m.description = 'Hires whose milestone falls in this reporting month. Formal termination dates determine retention; inactive status does not reduce it.';
   }
-  config.version = Math.max(2, config.version || 1);
+  config.version = Math.max(3, config.version || 1);
   return config;
 }
 export function defaultConfig() {
-  return { version: 2, roles: structuredClone(ROLES), metrics: [
+  return { version: 3, roles: structuredClone(ROLES), metrics: [
     metric('contacts', 'marketing', 'Contacts per day', 'weekly', 'contacts/day', goal(10, null, { stretch: 15 }), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total contacts', denominatorLabel: 'Working days', description: 'Average contacts per working day. Enter total contacts and days worked. 10 is the minimum; 15 is a stretch goal, so exceeding 15 still meets the goal.' }),
     metric('referrals', 'marketing', 'Referrals', 'weekly', 'count', goal(4)),
     metric('marketing-conversion', 'marketing', 'Assessment-to-sale conversion', 'weekly', 'percent', goal(75), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Assessments converted to sales', denominatorLabel: 'Assessments in the same cohort', description: 'Use the same assessment cohort in both counts. A zero denominator is not a 0% result.' }),
@@ -89,6 +97,7 @@ export function defaultConfig() {
     metric('rn-assessments', 'care', 'RN assessments', 'weekly', 'count', goal()),
     metric('care-hours', 'care', 'Hours added', 'weekly', 'hours', goal()),
     metric('hired', 'recruiting', 'Caregivers hired', 'monthly', 'count', goal(16)),
+    ...weeklyHiringMetrics(),
     monthlyRetentionMetric(),
     ...[['30', 50], ['60', 45], ['90', 20], ['180', 15], ['365', 13]].map(([days, target]) => metric(`retention-${days}`, 'recruiting', days === '90' ? '90-day retention' : days === '180' ? '180-day retention' : days === '365' ? '1-year retention' : `${days}-day retention`, 'monthly', 'percent', goal(target), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Caregivers retained through the milestone', denominatorLabel: 'Hires eligible for this milestone', description: 'Hires whose milestone falls in this reporting month. Formal termination dates determine retention; inactive status does not reduce it.' })),
     metric('sources', 'recruiting', 'Source of hire', 'monthly', 'count', goal(), { kind: 'sources', description: 'AxisCare referral sources for caregivers hired during this month, including later departures. Counts by source reconcile to total hires. Missing sources appear as Not recorded. Conversion or ROI also needs applicant and cost data.' }),
@@ -225,10 +234,9 @@ export function normalizeSourceName(name) { return typeof name === 'string' ? na
 export function referralSourceLabel(referral) {
   return normalizeSourceName(referral?.name) || normalizeSourceName(referral?.type) || 'Not recorded';
 }
-export function calculateMonthlyHiring(caregivers, month) {
-  const start = month.length === 7 ? month + '-01' : month;
-  if (!validCalendarDate(start) || monthStart(start) !== start) throw Error('Invalid hiring reporting month.');
-  const end = monthEnd(start), seen = new Map(), channels = new Map();
+export function calculateHiring(caregivers, { start, end }) {
+  if (!validCalendarDate(start) || !validCalendarDate(end) || start > end) throw Error('Invalid hiring date range.');
+  const seen = new Map(), channels = new Map();
   const issues = { missingHireDates: 0, invalidHireDates: 0, conflictingRecords: 0, duplicateRows: 0, missingReferralSources: 0, typeOnlySources: 0, overlongSourceNames: 0 };
   let totalHired = 0;
   for (const c of caregivers) {
@@ -251,12 +259,22 @@ export function calculateMonthlyHiring(caregivers, month) {
     channels.get(key).count++;
   }
   const reasons = [];
-  if (issues.missingHireDates || issues.invalidHireDates) reasons.push('Some caregiver records need valid hire dates before all hires in this month can be identified.');
+  if (issues.missingHireDates || issues.invalidHireDates) reasons.push('Some caregiver records need valid hire dates before all hires in this period can be identified.');
   if (issues.conflictingRecords) reasons.push('Duplicate caregiver records have conflicting hire dates or referral sources.');
   if (issues.overlongSourceNames) reasons.push(`Some referral source labels exceed ${MAX_SOURCE_NAME_LENGTH} characters and need review.`);
   if (channels.size > MAX_SOURCE_CHANNELS) reasons.push(`More than ${MAX_SOURCE_CHANNELS} referral source labels need consolidation before applying defaults.`);
   const sources = issues.overlongSourceNames || channels.size > MAX_SOURCE_CHANNELS ? [] : [...channels.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'en-US'));
   return { totalHired, sources, sourceCount: channels.size, blocked: reasons.length > 0, reasons, issues };
+}
+export function calculateMonthlyHiring(caregivers, month) {
+  const start = month.length === 7 ? month + '-01' : month;
+  if (!validCalendarDate(start) || monthStart(start) !== start) throw Error('Invalid hiring reporting month.');
+  return calculateHiring(caregivers, { start, end: monthEnd(start) });
+}
+export function calculateWeeklyHiringDefaults(caregivers, start) {
+  if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
+  const end = periodEnd(start, 'weekly');
+  return { payloadVersion: 1, cadence: 'weekly', start, end, method: 'hire-date-referrals-v1', metrics: {}, hiring: calculateHiring(caregivers, { start, end }) };
 }
 export function calculateRecruitingDefaults(caregivers, month) {
   return { ...calculateMonthlyRetention(caregivers, month), payloadVersion: 2, hiring: calculateMonthlyHiring(caregivers, month) };
@@ -273,13 +291,14 @@ export function retentionSources(values, defaults) {
   if (!defaults?.configured) return {};
   const result = {};
   for (const id of RETENTION_IDS) if (values[id]) {
-    const c = defaults.metrics[id], cell = values[id];
+    const c = defaults.metrics?.[id], cell = values[id];
     const matches = c && !c.blocked && c.numerator === cell.numerator && c.denominator === cell.denominator;
     result[id] = { source: matches ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: defaults.method };
   }
-  for (const id of ['hired', 'sources']) if (values[id] && defaults.hiring) {
+  const fields = hiringFieldIds(defaults.cadence);
+  for (const id of [fields.hired, fields.sources]) if (values[id] && defaults.hiring) {
     const hiring = defaults.hiring;
-    const matches = !hiring.blocked && (id === 'hired' ? values[id].value === hiring.totalHired : sourceListsMatch(values[id].sources, hiring.sources));
+    const matches = !hiring.blocked && (id === fields.hired ? values[id].value === hiring.totalHired : sourceListsMatch(values[id].sources, hiring.sources));
     result[id] = { source: matches ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: 'hire-date-referrals-v1' };
   }
   return result;
@@ -343,7 +362,8 @@ export function validateEntry(entry, config, now = today()) {
       }
     }
   }
-  if (entry.values.sources && entry.values.hired && entry.values.sources.sources.reduce((n, r) => n + r.count, 0) !== entry.values.hired.value) throw Error('Source-of-hire totals must equal caregivers hired for this month.');
+  const fields = hiringFieldIds(entry.cadence);
+  if (entry.values[fields.sources] && entry.values[fields.hired] && entry.values[fields.sources].sources.reduce((n, r) => n + r.count, 0) !== entry.values[fields.hired].value) throw Error('Source-of-hire totals must equal caregivers hired for this reporting period.');
   return entry;
 }
 export function buildDemo() {
@@ -362,7 +382,7 @@ export function buildDemo() {
       if (m.id === 'awards') val = rnd() > .7 ? 1 : 0;
       if (m.id === 'retention-events') val = rnd() > .65 ? 1 : 0;
       if (m.kind === 'sources') {
-        const total = values.hired.value, a = Math.floor(total * .4), b = Math.floor(total * .3), c = Math.floor(total * .2);
+        const total = values[hiringFieldIds(cadence).hired].value, a = Math.floor(total * .4), b = Math.floor(total * .3), c = Math.floor(total * .2);
         values[m.id] = { sources: [{ name: 'Indeed', count: a }, { name: 'Employee referral', count: b }, { name: 'SC Works', count: c }, { name: 'Hiring event', count: total - a - b - c }] };
       }
       else if (m.kind === 'ratio') {
@@ -376,6 +396,11 @@ export function buildDemo() {
       for (const [id, cell] of Object.entries(defaults.metrics)) values[id] = { numerator: cell.numerator, denominator: cell.denominator };
       values.hired = { value: defaults.hiring.totalHired };
       values.sources = { sources: defaults.hiring.sources };
+    }
+    if (cadence === 'weekly' && role.id === 'recruiting') {
+      const defaults = calculateWeeklyHiringDefaults(caregivers, start);
+      values['hired-weekly'] = { value: defaults.hiring.totalHired };
+      values['sources-weekly'] = { sources: defaults.hiring.sources };
     }
     if (Object.keys(values).length) entries[entryKey(role.id, cadence, start)] = { roleId: role.id, cadence, start, values, goals, notes: '', updatedAt: `${periodEnd(start, cadence)}T12:00:00Z`, revision: 'demo' };
   }

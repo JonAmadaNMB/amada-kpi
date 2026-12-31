@@ -7,7 +7,9 @@ app = app.replace(/^import .*;\n/gm, '');
 app = app.replace("demo: new URLSearchParams(location.search).get('demo') === '1'", 'demo: true');
 app = app.replace('<button data-action="live">Open shared workspace ${icon(\'arrow\')}</button>', '<span>Offline browser demo</span>');
 let logo = 'public/amada-logo-placeholder.svg', mime = 'image/svg+xml';
-try { await access('public/amada-logo.webp'); logo = 'public/amada-logo.webp'; mime = 'image/webp'; } catch {}
+for (const [name, type] of [['amada-logo.png', 'image/png'], ['amada-logo.webp', 'image/webp']]) {
+  try { await access('public/' + name); logo = 'public/' + name; mime = type; break; } catch {}
+}
 const logoUrl = `data:${mime};base64,${(await readFile(logo)).toString('base64')}`;
 const js = `const D = (() => {\n${domain.replaceAll('export ', '')}\nreturn { ${exports.join(', ')} };\n})();\nconst BRAND_LOGO = ${JSON.stringify(logoUrl)};\n${app}`;
 const css = await readFile('public/styles.css', 'utf8') + '\n' + await readFile('public/retention.css', 'utf8');

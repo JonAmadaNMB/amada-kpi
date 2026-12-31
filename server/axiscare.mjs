@@ -1,4 +1,4 @@
-import { calculateRecruitingDefaults, monthEnd, monthStart, today, validCalendarDate } from '../public/domain.js';
+import { calculateRecruitingDefaults, calculateWeeklyHiringDefaults, calculateHiring, periodEnd, weekStart, monthEnd, monthStart, today, validCalendarDate } from '../public/domain.js';
 export class AxisCareError extends Error {
   constructor(message, status = 502) { super(message); this.status = status; }
 }
@@ -6,6 +6,8 @@ export function axisCareConfigured(env) {
   return /^\d{1,12}$/.test(env.AXISCARE_SITE_NUMBER || '') && Boolean(env.AXISCARE_API_TOKEN?.trim());
 }
 export const retentionCacheKey = (env, month) => `retention-defaults/with-sources-v2/${env.AXISCARE_SITE_NUMBER}/${env.AXISCARE_API_VERSION || '2026-02-06'}/${month}`;
+export const hiringCacheKey = (env, start, end, cadence = 'range') => `hiring-defaults/v1/${env.AXISCARE_SITE_NUMBER}/${env.AXISCARE_API_VERSION || '2026-02-06'}/${cadence}/${start}/${end}`;
+const freshCache = (data, ttl) => Number.isFinite(Date.parse(data?.calculatedAt)) && Date.parse(data.calculatedAt) <= Date.now() && Date.now() - Date.parse(data.calculatedAt) < ttl;
 export async function fetchCaregivers(env, fetchImpl = fetch) {
   const origin = `https://${env.AXISCARE_SITE_NUMBER}.axiscare.com`;
   let next = new URL('/api/caregivers?limit=100', origin);
@@ -48,5 +50,21 @@ export async function getRetentionDefaults({ store, env, month, refresh = false,
   try { calculation = calculateRecruitingDefaults(caregivers, month); } catch { throw new AxisCareError('AxisCare contains conflicting employment dates. Review rehire records or enter counts manually.'); }
   const result = { ...calculation, configured: true, source: 'AxisCare', calculatedAt: new Date().toISOString() };
   await store.setJSON(key, result); // Aggregate-only disposable cache, not a reporting record.
+  return { ...result, cached: false };
+}
+export async function getHiringDefaults({ store, env, start, end, cadence = 'range', refresh = false, fetchImpl = fetch }) {
+  if (!['range', 'weekly'].includes(cadence) || !validCalendarDate(start) || !validCalendarDate(end) || start < '2020-01-01' || start > end || end > today()) throw new AxisCareError('Choose a valid hiring date range from 2020 through today.', 400);
+  if (cadence === 'weekly' && (weekStart(start) !== start || periodEnd(start, 'weekly') !== end || end >= today())) throw new AxisCareError('Choose a completed Sunday–Saturday reporting week.', 400);
+  if (!axisCareConfigured(env)) return { configured: false, message: 'AxisCare is not connected. Enter counts manually or connect AXISCARE_SITE_NUMBER and AXISCARE_API_TOKEN in Netlify.' };
+  const key = hiringCacheKey(env, start, end, cadence), existing = await store.getWithMetadata(key, { type: 'json' });
+  const cached = existing?.data, ttl = end === today() ? 15 * 60 * 1000 : 6 * 60 * 60 * 1000;
+  if (!refresh && cached?.payloadVersion === 1 && cached.cadence === cadence && cached.start === start && cached.end === end && cached.hiring && cached.method === 'hire-date-referrals-v1' && freshCache(cached, ttl)) return { ...cached, cached: true };
+  const caregivers = await fetchCaregivers(env, fetchImpl);
+  let calculation;
+  try {
+    calculation = cadence === 'weekly' ? calculateWeeklyHiringDefaults(caregivers, start) : { payloadVersion: 1, cadence, start, end, method: 'hire-date-referrals-v1', metrics: {}, hiring: calculateHiring(caregivers, { start, end }) };
+  } catch { throw new AxisCareError('AxisCare contains conflicting hiring records. Review the records or enter counts manually.'); }
+  const result = { ...calculation, configured: true, source: 'AxisCare', calculatedAt: new Date().toISOString() };
+  await store.setJSON(key, result); // Aggregate counts only; no caregiver rows are persisted.
   return { ...result, cached: false };
 }

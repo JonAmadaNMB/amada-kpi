@@ -1,6 +1,6 @@
 # Amada Care Performance
 
-A dark, responsive KPI workspace for Amada Senior Care, North Myrtle Beach. Includes a dashboard, KPI entry by role, administration, animated SVG charts, period details, CSV exports, and JSON backups. Version 1.1 adds calculated monthly workforce retention and milestone retention defaults from AxisCare. Version 1.1.1 allows any nonblank shared access code and reports exactly which setup setting needs attention. Version 1.2.0 adds editable Source of Hire and hire-count defaults from AxisCare referral fields for the selected reporting month. All source code is included.
+A dark, responsive KPI workspace for Amada Senior Care, North Myrtle Beach. Includes a dashboard, KPI entry by role, administration, animated SVG charts, period details, CSV exports, and JSON backups. Version 1.1 adds calculated monthly workforce retention and milestone retention defaults from AxisCare. Version 1.1.1 allows any nonblank shared access code and reports exactly which setup setting needs attention. Version 1.2.0 adds editable Source of Hire and hire-count defaults from AxisCare referral fields for the selected reporting month. Version 1.3.0 adds weekly hiring and referral-source defaults, plus dashboard source counts from AxisCare for the exact selected dates. All source code is included.
 
 **Status:** Implemented and checked with automated tests. Not deployed or connected to your live AxisCare account. Live AxisCare access, Netlify storage and visual mobile/desktop browser checks still need to be verified after deployment. This environment blocked local HTTP hosting and browser access to local files, so no visual-browser verification is claimed.
 
@@ -16,25 +16,21 @@ npm run demo
 
 Open `http://127.0.0.1:5173/?demo=1`. No package installation is needed for this demo. Stop the local server with Control+C. Demo changes are stored in that browser's local storage. The HTML demo and local server have separate browser storage. When browser storage is unavailable, the demo operates in memory and resets when closed.
 
-The live app starts empty. Sample records are never inserted into the shared database. Monthly Recruiting reports calculate sample hire totals, referral-source counts, and retention defaults from fictional employment records; use the same screens to review or reapply defaults in the live app.
+The live app starts empty. Sample records are never inserted into the shared database. Weekly Recruiting reports calculate sample hire totals and source counts; monthly reports also calculate retention defaults from fictional employment records; use the same screens to review or reapply defaults in the live app.
 
-## 2. Add your attached logo
+## 2. White transparent logo
 
-The attachment transfer was unavailable during creation, so the package includes a text placeholder, not your original logo file.
+The requested image could not be downloaded through the attachment transfer in this session. This ZIP therefore still contains the text placeholder, not the exact uploaded logo. No substitute image has been generated.
 
-1. Save your attached WebP logo into the project's `public` folder.
-2. Rename it to exactly `amada-logo.webp`.
-3. Run `npm run build`, or let Netlify build it when you deploy.
+To install the white transparent logo manually:
 
-The build automatically selects this file. It displays the original dark blue / magenta logo on a small light plaque so the dark lettering stays visible against the dark interface. The original artwork is not recolored.
+1. Save the uploaded PNG as `public/amada-logo.png`. If the actual file is WebP, keep that format and name it `public/amada-logo.webp`.
+2. Commit the file with the rest of the project and redeploy, or run `npm run build`.
+3. The build automatically selects the PNG first, then the WebP if no PNG exists. It copies the image unchanged into `dist`. The interface preserves transparency and does not add a white background plaque.
 
-To see the original logo in the local demo server before building, change `public/brand.js` to:
+For the unbuilt local demo server, also set `BRAND_LOGO` in `public/brand.js` to `/amada-logo.png` (or `/amada-logo.webp` as appropriate).
 
-```js
-export const BRAND_LOGO = '/amada-logo.webp';
-```
-
-To regenerate the offline HTML demo after adding your logo, create an `outputs` folder alongside the project folder, then run `node scripts/demo-file.mjs` from inside this project. It writes `../outputs/Amada_KPI_Demo.html`.
+To regenerate the offline HTML demo after adding the image, create an `outputs` folder alongside this project, then run `node scripts/demo-file.mjs` inside this project. The image will be embedded unchanged in `../outputs/Amada_KPI_Demo.html`.
 
 ## 3. Deploy to Netlify — recommended GitHub method
 
@@ -99,32 +95,44 @@ This integration is implemented, but agency credentials have not been supplied o
    | `AXISCARE_API_VERSION` | Optional; defaults to `2026-02-06` |
 
 3. Redeploy the complete project. No credentials go into the frontend, source repository, or chat.
-4. Open **Enter KPIs → Recruiting → Monthly** and select a completed month. The app fetches caregiver records server-side, calculates retention, hire totals, and referral-source counts, and fills only blank, untouched fields.
-5. Review hire totals, referral sources, and retention numerator/denominator percentages. Save the report to update dashboard graphs. Enter counts directly for a manual adjustment, or choose **Use calculated value** to reapply a default.
-6. Compare one month's calculation with a known AxisCare roster before regular use. Verify that the API's unfiltered caregiver list includes terminated records and that hire/termination dates are maintained. Current active status is never used to exclude caregivers.
+4. Open **Enter KPIs → Recruiting → Weekly** and select a completed Sunday–Saturday week for hire totals and source counts. Choose **Monthly** for monthly hiring and retention defaults. The app fetches caregiver records server-side and fills only blank, untouched fields.
+5. Review hire totals, referral sources, and monthly retention numerator/denominator percentages. Save the report to update the saved KPI cards. Enter counts directly for a manual adjustment, or choose **Use calculated value** to reapply a default.
+6. Compare one week and one month's calculation with a known AxisCare roster before regular use. Verify that the API's unfiltered caregiver list includes terminated records and that hire/termination dates are maintained. Current active status is never used to exclude caregivers.
 
 Opening a report does **not** overwrite saved values. Values you start typing while an API request runs are also preserved. The **Refresh from AxisCare** button requests a new calculation and leaves existing counts in place until you explicitly choose to apply them. A completed report remains unchanged until you save it.
 
 The calculation includes **monthly workforce retention** and the existing **30-, 60-, 90-, 180-day, and one-year** milestone rates. The new monthly workforce KPI starts without a goal; set one in Administration if desired. Existing configurations automatically gain it while preserving their goals and report history.
 
-Calculations are cached for up to six hours per reporting month. Refresh bypasses the cache. Only aggregate counts, referral-source labels, calculation timestamps, and data-quality counts are stored. Individual hired-caregiver names, IDs, contact details, and employment-date rows are not persisted or sent to the browser. A referral-source label may itself contain the name of a referring person, as recorded in AxisCare. Saved reports and CSV exports record whether their retention, hire, and referral-source counts match the latest available AxisCare calculation or were entered manually.
+Monthly and weekly calculations, and completed dashboard date ranges, are cached for up to six hours per period. Dashboard ranges ending today use a 15-minute cache. Refresh bypasses the cache. Only aggregate counts, referral-source labels, calculation timestamps, and data-quality counts are stored. Individual hired-caregiver names, IDs, contact details, and employment-date rows are not persisted or sent to the browser. A referral-source label may itself contain the name of a referring person, as recorded in AxisCare. Saved reports and CSV exports record whether their retention, hire, and referral-source counts match the latest available AxisCare calculation or were entered manually.
 
 If the API is unavailable, incomplete, or has a pagination error, no partial defaults are applied. Missing/invalid hire dates block automatic defaults because the eligible denominator cannot be known. Missing termination dates on records labeled `Terminated`, invalid termination dates, and termination dates preceding hire dates block affected calculations. Correct the source records or enter verified counts manually. Inactive status by itself does not reduce retention.
 
-### Referral sources for hires in the reporting month
+### Hiring and referral sources for each reporting period
 
 Version 1.2.0 uses the caregiver API's `referredBy.name` and `referredBy.type` fields. It does not need a separate referral-source API permission or another token.
 
-- Select a completed monthly **Recruiting** report. Every caregiver with a valid `hireDate` from the first through the last day of that month is included once by caregiver ID, including anyone who later became inactive or terminated. This is the new-hire population for the selected month, not the older milestone-retention cohort.
+- Select a completed **Weekly Recruiting** report for Sunday through Saturday, or a completed **Monthly Recruiting** report for the first through last calendar day. Every caregiver whose valid `hireDate` falls within those inclusive boundaries is included once by caregiver ID, including anyone who later became inactive or terminated. This counts new hires during the report period; milestone-retention cohorts are calculated separately for monthly reports.
 - **Source of Hire** receives one editable row per referral-source label with the number of hires from that source. Labels are trimmed and repeated whitespace/case variations are grouped together. Source names are retained as recorded in AxisCare.
 - If the referral name is blank, the referral type is used. If both are blank, the hire is counted under **Not recorded**. Missing sources therefore do not disappear from the total.
 - A blank **Caregivers hired** field also receives the total from the same roster so that source counts reconcile. Saved counts, saved source rows, partial entries, and fields you edit while a request runs are preserved. Choose **Use calculated value** under the relevant field to replace it explicitly.
 - A mismatch between an existing hire total and the new source counts is highlighted and must be reconciled before saving. Reapplying source rows does not silently change the separate hire-total field.
 - No hires produces a reported hire count of zero and an explicit empty source list, rather than a fictitious recruitment channel.
-- The dashboard's recruitment-source chart uses saved source counts. It shows the top six when there are more sources; the complete list remains in the report and KPI details. Labels are grouped consistently across months.
+- The dashboard **Hiring sources** panel queries AxisCare for the exact dates selected at the top of the dashboard. It shows the total hired, every source with its hire count and percentage, and the calculation time. The list scrolls when needed; it does not truncate to six sources. It includes missing labels as **Not recorded** and counts caregivers hired on both boundary dates. It does not add weekly and monthly saved totals together.
 - Up to 200 source labels of at most 200 characters each are supported in one report. If source records conflict or exceed those limits, the automatic values are withheld for review; names and counts are not silently truncated.
 
-The same **Refresh from AxisCare** button updates the available defaults for retention, hires, and sources. It does not overwrite existing entries. Review and save to update dashboard graphs. Existing retention calculations and goals, and the shorter-access-code fix from version 1.1.1, are preserved. The aggregate cache version changes automatically so an older retention-only cache cannot hide the new source fields.
+The **Refresh from AxisCare** button refreshes the defaults for the current weekly or monthly report. It does not overwrite existing entries. Review and save to update saved KPI cards. The dashboard's separate **Refresh sources** button refreshes its exact-date AxisCare count without editing any report. Existing retention calculations and goals, and the shorter-access-code fix from version 1.1.1, are preserved. The aggregate cache version changes automatically so an older retention-only cache cannot hide the new source fields.
+
+### Weekly hiring and dashboard reporting in version 1.3.0
+
+- **Caregivers hired · weekly** and **Source of hire · weekly** are added once to existing configurations. They use separate IDs (`hired-weekly`, `sources-weekly`) and leave monthly hiring goals, archived settings, saved reports and historical goal snapshots intact. No weekly hiring goal is assumed; set one in Administration if desired.
+- A weekly hire date is counted from Sunday through Saturday, even across month and year boundaries. Its report is due the following Monday. Retention percentages remain monthly.
+- Weekly hire totals and source counts must reconcile when both are entered. Saved zeroes, saved rows, partial input, manually edited values and deliberately cleared fields are preserved. A zero-hire week can be saved as zero hires with an empty source list.
+- The dashboard source panel supports previous week, previous month (the default), month/quarter/year to date and custom ranges. Unlike saved KPI cards, it filters individual hire dates directly rather than assigning whole reports by their period-end dates.
+- The source panel can show current or historical AxisCare calculations before a report is saved. Manual overrides in saved reports are reflected in KPI cards and CSV exports; they do not rewrite AxisCare's direct source panel.
+- If AxisCare is disconnected or fails, the panel clearly labels its saved-report fallback and coverage. It uses weekly reports for an exact Sunday–Saturday range, otherwise monthly reports included by month-end. It never combines overlapping weekly and monthly counts. A fallback is not a complete count for arbitrary dates.
+- Missing or invalid hire dates and conflicting duplicate records withhold automatic counts. Failed or partial pagination never produces an apparently complete result. Referral-source names are escaped before display.
+- Dashboard results have separate cache keys for each date range. Refresh bypasses the cache, and a late response for an older range cannot replace the current range. Weekly defaults have their own cache keys and cannot fill a monthly or different-week report.
+- Both `/api/hiring` and `/api/retention` require the shared workspace session. AxisCare credentials and caregiver employment rows remain server-side. Only calculated counts, referral-source labels and timestamps reach the browser.
 
 ### Update an existing deployment
 
@@ -204,6 +212,8 @@ Where you did not specify a cadence, these are editable starting assumptions. Co
 | RN / Client Care Coordinator | RN assessments | Weekly | None yet |
 | RN / Client Care Coordinator | Hours added | Weekly | None yet |
 | Recruiter & Retention Manager | Caregivers hired | Monthly | At least 16 |
+| Recruiter & Retention Manager | Caregivers hired · weekly | Weekly | No goal yet |
+| Recruiter & Retention Manager | Source of hire · weekly | Weekly | Hires by channel |
 | Recruiter & Retention Manager | Monthly workforce retention | Monthly | None yet |
 | Recruiter & Retention Manager | 30-day retention | Monthly | At least 50% |
 | Recruiter & Retention Manager | 60-day retention | Monthly | At least 45% |
@@ -233,7 +243,7 @@ With AxisCare connected, these counts become editable defaults when a monthly Re
 
 Conversion measures use the same assessment cohort for numerator and denominator. The care and marketing conversion rates are independent entries; reconcile them as a team if they describe the same assessments.
 
-Source-of-hire counts must equal the month's caregivers hired when both are reported. AxisCare can prefill both fields from the same hire-date-filtered roster, including referral source names and an explicit Not recorded category. Channel volume/share identifies where hires originate; applicant-to-hire conversion and ROI would additionally require applicant counts and recruitment spending.
+Source-of-hire counts must equal the same weekly or monthly period's caregivers hired when both are reported. AxisCare can prefill both fields from the same hire-date-filtered roster, including referral source names and an explicit Not recorded category. Channel volume/share identifies where hires originate; applicant-to-hire conversion and ROI would additionally require applicant counts and recruitment spending.
 
 ## 7. Technical notes and maintenance
 
@@ -257,7 +267,7 @@ npm run build   # Copy frontend to dist and automatically select your supplied l
 npm run demo    # Local sample-data server
 ```
 
-The tests cover calendar/year boundaries, timezone handling, weighted rates, missing/zero data, census snapshots, annual totals, payroll caps, source reconciliation, historical goals, API access, invalid input, conflicting saves, and rendering all three views and metric detail dialogs. The retention tests additionally cover inactive-versus-terminated records, exact milestone boundaries, calendar-year/leap-day anniversaries, monthly workforce cohorts, blank-only prefill, manual overrides, in-flight edits, report switching, optional credentials, safe pagination, aggregate-only caching, and saved calculation provenance. Referral-source checks cover inclusive month boundaries, later departures, case/whitespace normalization, missing/type-only sources, duplicate caregivers, preserved manual/saved entries, explicit zero-hire reports, cache refresh, and source-count reconciliation. They use mock Blobs and AxisCare responses; they do not verify a live AxisCare/Netlify connection or browser layout. The source package intentionally excludes installed dependencies and generated `dist` files.
+The tests cover calendar/year boundaries, timezone handling, weighted rates, missing/zero data, census snapshots, annual totals, payroll caps, source reconciliation, historical goals, API access, invalid input, conflicting saves, and rendering all three views and metric detail dialogs. The retention tests additionally cover inactive-versus-terminated records, exact milestone boundaries, calendar-year/leap-day anniversaries, monthly workforce cohorts, blank-only prefill, manual overrides, in-flight edits, report switching, optional credentials, safe pagination, aggregate-only caching, and saved calculation provenance. Referral-source checks cover Sunday–Saturday and custom-range boundaries across years, weekly configuration upgrades, dashboard stale-response handling, complete source lists, saved-report fallbacks without double-counting, and inclusive month boundaries, later departures, case/whitespace normalization, missing/type-only sources, duplicate caregivers, preserved manual/saved entries, explicit zero-hire reports, cache refresh, and source-count reconciliation. They use mock Blobs and AxisCare responses; they do not verify a live AxisCare/Netlify connection or browser layout. The source package intentionally excludes installed dependencies and generated `dist` files.
 
 Official deployment references checked during development:
 
@@ -272,7 +282,7 @@ Official deployment references checked during development:
 | Symptom | What to check |
 | --- | --- |
 | “Workspace setup needed” | The message now names the setting that is missing, blank, or too short. APP_ACCESS_CODE accepts any nonblank code. SESSION_SECRET needs 32+ characters. Verify the Production context and Functions scope (or all scopes), then create a new deployment. |
-| Logo is still a placeholder | Ensure the exact path is `public/amada-logo.webp`, commit the file, and rebuild. |
+| Logo is still a placeholder | Add the uploaded image as `public/amada-logo.png` (or `.webp` for WebP), commit it, and rebuild. The current package could not retrieve the attachment. |
 | API does not run / response is HTML | Deploy the complete project with functions; do not upload only the static folder. |
 | Session does not stay unlocked | Use the HTTPS production URL and allow first-party cookies. |
 | A save reports a conflict | Your draft remains on screen. Copy it, refresh, and reconcile against the saved report. |
@@ -280,8 +290,8 @@ Official deployment references checked during development:
 | An average or percentage is blank | Check the denominator; zero eligible observations produce no result. |
 | A saved report still shows an old goal | This preserves the goal captured for that period. New periods use the new goal. |
 | Data appears missing after a site change | Confirm the same Netlify site and `KPI_STORE_NAME` are being used. Demo data is separate. |
-| Referral sources do not appear | Deploy all version 1.2.0 files, open a monthly Recruiting report, and refresh from AxisCare. Saved values require **Use calculated value** to replace them. |
+| Referral sources do not appear | Deploy all version 1.3.0 files, open the desired weekly or monthly Recruiting report, and refresh from AxisCare. Saved values require **Use calculated value** to replace them. |
 | Retention defaults do not load | Set the optional AxisCare variables and redeploy; check read access and the API token. Manual entry remains available. |
 | Retention defaults say records need review | Correct missing/invalid hire or formal termination dates, then refresh. Affected defaults stay unchanged. |
 | A calculated value did not replace a saved value | This preserves your saved/manual entry. Use **Use calculated value** to replace it explicitly. |
-| Source-of-hire save is blocked | Source counts must equal the month's hires when both fields are provided. |
+| Source-of-hire save is blocked | Source counts must equal the same reporting period's hires when both fields are provided. |

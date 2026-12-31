@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getRetentionDefaults, fetchCaregivers, retentionCacheKey } from '../server/axiscare.mjs';
+import { getRetentionDefaults, fetchCaregivers, retentionCacheKey, getHiringDefaults, hiringCacheKey } from '../server/axiscare.mjs';
 import { createHandler } from '../server/api-core.mjs';
 const env = { APP_ACCESS_CODE: 'a-long-test-team-code', SESSION_SECRET: 'a-long-test-secret-at-least-32-characters', AXISCARE_SITE_NUMBER: '12345', AXISCARE_API_TOKEN: 'test-token-not-a-real-secret' };
 const row = { id: 1, hireDate: '2024-01-16', terminationDate: null, status: { active: false, label: 'Inactive' }, referredBy: { name: 'Indeed', type: 'Recruitment channel' }, firstName: 'DO_NOT_STORE_THIS_NAME' };
@@ -68,4 +68,35 @@ test('the authenticated monthly endpoint and saved counts preserve calculation p
   assert.equal(saved.entry.retentionSources.hired.source, 'AxisCare'); assert.equal(saved.entry.retentionSources.sources.source, 'AxisCare');
   assert.deepEqual(saved.entry.values.sources, { sources: [{ name: 'Indeed', count: 1 }] });
   const state = await (await handler(request('state', 'GET', undefined, cookie))).json(); assert.equal(state.integrations.axisCareRetention, true); assert.equal(Object.keys(state.entries).length, 1); assert.ok(!JSON.stringify(state).includes(env.AXISCARE_API_TOKEN));
+});
+test('weekly and selected-range hiring use separate aggregate caches and never persist caregiver rows', async () => {
+  const store = memoryStore(); let calls = 0;
+  const args = { store, env, cadence: 'weekly', start: '2024-04-07', end: '2024-04-13', fetchImpl: async () => { calls++; return response([{ ...row, hireDate: '2024-04-07' }, { ...row, id: 2, hireDate: '2024-04-13', referredBy: null }, { ...row, id: 3, hireDate: '2024-04-14' }]); } };
+  const first = await getHiringDefaults(args);
+  assert.equal(first.hiring.totalHired, 2); assert.equal(first.hiring.sources.length, 2);
+  assert.equal((await getHiringDefaults(args)).cached, true); assert.equal(calls, 1);
+  await getHiringDefaults({ ...args, refresh: true }); assert.equal(calls, 2);
+  const ranged = await getHiringDefaults({ ...args, cadence: 'range', start: '2024-04-13', end: '2024-04-14' });
+  assert.equal(ranged.hiring.totalHired, 2); assert.equal(calls, 3); assert.equal(store.records.size, 2);
+  const serialized = JSON.stringify([...store.records]);
+  for (const sensitive of [row.firstName, env.AXISCARE_API_TOKEN, 'hireDate', 'caregivers']) assert.ok(!serialized.includes(sensitive));
+  await assert.rejects(getHiringDefaults({ ...args, start: '2024-04-08' }), /Sunday/);
+  await assert.rejects(getHiringDefaults({ ...args, end: '2099-01-01' }), /valid hiring date range/);
+  await assert.rejects(getHiringDefaults({ ...args, cadence: 'unknown' }), /valid hiring date range/);
+});
+test('hiring endpoints require shared access and weekly saves retain calculation provenance', async () => {
+  const store = memoryStore(); let calls = 0;
+  const handler = createHandler({ getStore: () => store, env, fetchImpl: async () => { calls++; return response([{ ...row, hireDate: '2024-04-07' }]); } });
+  const req = (path, method = 'GET', body, cookie = '') => new Request('https://care.example/api/' + path, { method, headers: { 'Content-Type': 'application/json', Origin: 'https://care.example', Cookie: cookie }, body: body ? JSON.stringify(body) : undefined });
+  assert.equal((await handler(req('hiring?start=2024-04-07&end=2024-04-13&cadence=weekly'))).status, 401); assert.equal(calls, 0);
+  const cookie = (await handler(req('session', 'POST', { code: env.APP_ACCESS_CODE }))).headers.get('set-cookie').split(';')[0];
+  const apiResponse = await handler(req('hiring?start=2024-04-07&end=2024-04-13&cadence=weekly', 'GET', undefined, cookie));
+  assert.equal(apiResponse.status, 200); assert.equal((await apiResponse.json()).hiring.totalHired, 1);
+  assert.ok(store.records.has(hiringCacheKey(env, '2024-04-07', '2024-04-13', 'weekly')));
+  const entry = { roleId: 'recruiting', cadence: 'weekly', start: '2024-04-07', notes: '', values: { 'hired-weekly': { value: 1 }, 'sources-weekly': { sources: [{ name: 'Indeed', count: 1 }] } } };
+  const saved = await (await handler(req('entry', 'PUT', { entry }, cookie))).json();
+  assert.equal(saved.entry.retentionSources['hired-weekly'].source, 'AxisCare');
+  assert.equal(saved.entry.retentionSources['sources-weekly'].source, 'AxisCare');
+  const result = await handler(req('hiring', 'POST', { start: '2024-04-07', end: '2024-04-13', cadence: 'weekly' }, cookie));
+  assert.equal(result.status, 200); assert.equal(calls, 2);
 });

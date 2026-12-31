@@ -1,6 +1,6 @@
 import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
-import { defaultConfig, upgradeConfig, validateConfig, validateEntry, entryKey, retentionSources } from '../public/domain.js';
-import { AxisCareError, axisCareConfigured, getRetentionDefaults, retentionCacheKey } from './axiscare.mjs';
+import { defaultConfig, upgradeConfig, validateConfig, validateEntry, entryKey, periodEnd, retentionSources } from '../public/domain.js';
+import { AxisCareError, axisCareConfigured, getRetentionDefaults, retentionCacheKey, getHiringDefaults, hiringCacheKey } from './axiscare.mjs';
 const json = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...extra } });
 const safeEqual = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 const sign = (value, secret) => createHmac('sha256', secret).update(value).digest('base64url');
@@ -44,6 +44,10 @@ export function createHandler({ getStore, env = process.env, fetchImpl = fetch }
         const month = req.method === 'POST' ? (await readBody(req)).month : url.searchParams.get('month');
         return json(await getRetentionDefaults({ store, env, month, refresh: req.method === 'POST', fetchImpl }));
       }
+      if (route === '/api/hiring' && ['GET', 'POST'].includes(req.method)) {
+        const query = req.method === 'POST' ? await readBody(req) : Object.fromEntries(url.searchParams);
+        return json(await getHiringDefaults({ store, env, start: query.start, end: query.end, cadence: query.cadence || 'range', refresh: req.method === 'POST', fetchImpl }));
+      }
       if (route === '/api/state' && req.method === 'GET') {
         const keys = [];
         for await (const page of store.list({ prefix: 'entries/', paginate: true })) keys.push(...page.blobs.map(b => b.key));
@@ -73,8 +77,9 @@ export function createHandler({ getStore, env = process.env, fetchImpl = fetch }
         const goals = { ...(existing?.data.goals ?? {}) };
         for (const m of config.metrics.filter(m => m.roleId === body.entry.roleId && m.cadence === body.entry.cadence)) if (!(m.id in goals)) goals[m.id] = structuredClone(m.goal);
         let sources = {};
-        if (body.entry.roleId === 'recruiting' && body.entry.cadence === 'monthly' && axisCareConfigured(env)) {
-          const cachedDefaults = await store.getWithMetadata(retentionCacheKey(env, body.entry.start.slice(0, 7)), { type: 'json' });
+        if (body.entry.roleId === 'recruiting' && axisCareConfigured(env)) {
+          const cacheKey = body.entry.cadence === 'monthly' ? retentionCacheKey(env, body.entry.start.slice(0, 7)) : hiringCacheKey(env, body.entry.start, periodEnd(body.entry.start, 'weekly'), 'weekly');
+          const cachedDefaults = await store.getWithMetadata(cacheKey, { type: 'json' });
           sources = retentionSources(body.entry.values, cachedDefaults?.data);
         }
         const entry = { roleId: body.entry.roleId, cadence: body.entry.cadence, start: body.entry.start, values: body.entry.values, notes: body.entry.notes, goals, updatedAt: new Date().toISOString(), retentionSources: sources };
