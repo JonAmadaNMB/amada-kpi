@@ -1,0 +1,14 @@
+{
+  "name": "amada-care-performance",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "demo": "node scripts/dev.mjs",
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "check": "node --check public/app.js && node --check public/domain.js && node --check server/api-core.mjs && node --check netlify/functions/api.mjs && npm test && npm run build"
+  },
+  "dependencies": { "@netlify/blobs": "11.1.9" }
+}

@@ -1,0 +1,221 @@
+# Amada Care Performance
+
+A dark, responsive KPI workspace for Amada Senior Care, North Myrtle Beach. Includes a dashboard, KPI entry by role, administration, animated SVG charts, period details, CSV exports, and JSON backups. All source code is included.
+
+**Status:** Implemented and checked with automated tests. Not deployed. Live Netlify storage and visual mobile/desktop browser checks still need to be verified after deployment. This environment blocked local HTTP hosting and browser access to local files, so no visual-browser verification is claimed.
+
+## 1. Try it first
+
+Open the separately supplied `Amada_KPI_Demo.html` in a modern browser. It is a self-contained, offline demo with clearly labeled sample data. It does not connect to your live database.
+
+For a local demo using the project files, install Node.js 22 LTS or newer from [nodejs.org](https://nodejs.org/), open Terminal in this `amada-kpi` folder, and run:
+
+```sh
+npm run demo
+```
+
+Open `http://127.0.0.1:5173/?demo=1`. No package installation is needed for this demo. Stop the local server with Control+C. Demo changes are stored in that browser's local storage. The HTML demo and local server have separate browser storage. When browser storage is unavailable, the demo operates in memory and resets when closed.
+
+The live app starts empty. Sample records are never inserted into the shared database.
+
+## 2. Add your attached logo
+
+The attachment transfer was unavailable during creation, so the package includes a text placeholder, not your original logo file.
+
+1. Save your attached WebP logo into the project's `public` folder.
+2. Rename it to exactly `amada-logo.webp`.
+3. Run `npm run build`, or let Netlify build it when you deploy.
+
+The build automatically selects this file. It displays the original dark blue / magenta logo on a small light plaque so the dark lettering stays visible against the dark interface. The original artwork is not recolored.
+
+To see the original logo in the local demo server before building, change `public/brand.js` to:
+
+```js
+export const BRAND_LOGO = '/amada-logo.webp';
+```
+
+To regenerate the offline HTML demo after adding your logo, create an `outputs` folder alongside the project folder, then run `node scripts/demo-file.mjs` from inside this project. It writes `../outputs/Amada_KPI_Demo.html`.
+
+## 3. Deploy to Netlify — recommended GitHub method
+
+Netlify hosts the frontend, runs the API functions, and supplies the Blobs key/value database. There is no separate Firebase, MongoDB, or database account to configure.
+
+1. Extract the source ZIP. Use the folder containing `package.json` and `netlify.toml` as the project root.
+2. Add your logo as described above.
+3. Create a **private GitHub repository** and upload the contents of this project folder. Include `public`, `server`, `scripts`, `tests`, `netlify`, `package.json`, and `netlify.toml`. Do not upload `.env`, `node_modules`, or private exports/backups.
+4. Sign into [Netlify](https://app.netlify.com/), create a project by importing that GitHub repository, and use:
+
+   | Setting | Value |
+   | --- | --- |
+   | Base directory | Repository root; use `amada-kpi` only if that folder itself was uploaded |
+   | Build command | `npm run check` |
+   | Publish directory | `dist` |
+   | Functions directory | `netlify/functions` |
+   | Node version | `22` |
+
+   These settings are already specified in `netlify.toml`. Netlify installs the production dependency automatically before building. `npm run check` runs the tests and then creates `dist`.
+
+5. In the Netlify project's environment-variable settings, add these server-only values. Include the **Functions** scope when the UI offers scope selection; all scopes is also fine.
+
+   | Variable | What to enter |
+   | --- | --- |
+   | `APP_ACCESS_CODE` | A long, unique code shared with your team; minimum 12 characters |
+   | `SESSION_SECRET` | A random secret of at least 32 characters; keep this in Netlify |
+   | `KPI_STORE_NAME` | Optional; defaults to `amada-kpi-v1` |
+
+   Generate a suitable secret locally with:
+
+   ```sh
+   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+   ```
+
+   Use a different value for the team access code. Never place either secret into frontend JavaScript or GitHub. The team code is entered once per browser session and lasts eight hours. There are no individual users, roles, or passwords to maintain.
+
+6. Trigger a new deployment after adding or changing environment variables. Until the two required variables are configured, the API stays closed and displays setup instructions.
+7. Open the project's **HTTPS** Netlify URL, enter the team access code, and create your first report.
+8. Open the same URL on a second device, enter the same code, and confirm the report is visible after refreshing. Test an edited goal and a report save before putting the app into regular use.
+
+**Deploy the full project, including functions. Uploading only `dist` with Netlify Drop will not install the backend.**
+
+The Free plan may cover a small team's usage, but free hosting has usage limits. Check the current [Netlify pricing](https://www.netlify.com/pricing/) and your usage dashboard. This is not a guarantee of unlimited free service.
+
+### Alternative: deploy from Terminal
+
+From the project folder:
+
+```sh
+npm install
+npx netlify-cli login
+npx netlify-cli init
+```
+
+Create/link the Netlify project when prompted. Copy `.env.example` to `.env`, set your own values there, and then run:
+
+```sh
+npx netlify-cli env:import .env
+npx netlify-cli deploy --build --prod
+```
+
+Keep `.env` private. If you use Git, commit the `package-lock.json` generated by `npm install` for repeatable dependency installations. A lockfile is not included here because package downloads were unavailable in the build environment.
+
+## 4. Day-to-day use
+
+**Dashboard:** Opens to the prior calendar month. Choose previous week, current month, last three full months, quarter to date, year to date, or custom dates. Filter by role. All active KPIs have actuals, reporting coverage, goals, and trend charts. Open a KPI card to inspect every period's exact values, including missing reports and historical targets.
+
+The larger charts show billable-hour trends and recruitment-channel shares. Count metrics use bars; continuous quantities and rates use lines. Goal lines are dashed. The underlying tables make every chart's values accessible. Animations respect the device's reduced-motion preference.
+
+**Enter KPIs:** Select a role, then Weekly or Monthly. The default is the latest report already due. Choose older completed periods to backfill or correct data. Enter a true zero as `0`; leave an unreported value blank. Saves update the same role/period instead of creating duplicate reports.
+
+**Administration:** Shows a summary for every role and lets the team add KPIs, change names/help text/goals, and switch tracking on or off. Switching tracking off archives the KPI. Re-enable it to view its historical charts again. To change cadence, unit, or calculation, archive the original and add a new KPI so unlike measurements are not mixed.
+
+All users share the same access and can edit goals and reports. The Administration tab is an organizational view, not a separate permission level. There is no person-level audit trail or automatic real-time push; use Refresh to load another person's latest changes.
+
+CSV export includes the selected role filter, actual reporting periods, numerator/denominator counts, sources, and historical goals. Annual and quarterly metrics include their explicitly labeled rollup periods. JSON Backup exports the entire workspace, including archived definitions. There is no one-click backup restore in this version; retain backups for recovery or developer-assisted import. Backups contain business data, so save them privately.
+
+## 5. Reporting calendar and calculations
+
+- Agency timezone: **America/New_York**, including daylight-saving changes.
+- Weekly period: Sunday through Saturday, due the following Monday.
+- Monthly period: prior calendar month, due the first Monday of the new month.
+- Completed periods can be entered before their due Monday. Current incomplete periods cannot be saved.
+- In a dashboard date range, a week belongs to the range when its **Saturday** falls inside it. A month belongs when its **last day** falls inside it. This avoids splitting or prorating weekly totals.
+- A prior-month view can therefore include a week beginning in the preceding month, while excluding a week ending in the next month. The interface and CSV show exact dates.
+- Goal comparison totals include reported periods only. Missing periods stay blank and reduce coverage; they never become zeros. A goal-met result with incomplete coverage does not imply all periods were reported.
+- Percentage metrics use eligible numerator/denominator counts. Across months or weeks, totals are divided to calculate a weighted rate. A zero denominator produces no percentage.
+- Average contacts/day and average time to hire are also weighted from totals and counts.
+- New reporting periods capture their current goal when first saved. Editing a saved report retains its existing goal snapshot. Changing settings does not rewrite earlier goals.
+- Where non-additive goals change during the selected range, the combined card is labeled Tracking and the exact historical targets appear in its detail table.
+- Payroll's maximum equals that same week's billable hours minus 160, with a floor of zero. Without billable hours there is no calculated target.
+- Census uses the most recent reported snapshot, never a sum.
+- Quarterly events and annual nominations are entered as monthly counts. Their dashboard totals start at the selected end date's calendar quarter/year and run through that date; they are labeled QTD/YTD.
+
+## 6. Starting KPI definitions
+
+Where you did not specify a cadence, these are editable starting assumptions. Contacts/day uses a minimum of 10 and stretch goal of 15; exceeding 15 still meets the goal. The two references to 90 days / 3 months retention are one measure.
+
+| Role | KPI | Entry cadence | Starting goal |
+| --- | --- | --- | --- |
+| Marketer | Average contacts/day | Weekly | 10 minimum; 15 stretch |
+| Marketer | Referrals | Weekly | At least 4 |
+| Marketer | Assessment-to-sale conversion | Weekly | At least 75% |
+| Marketer | New clients | Weekly | At least 3 |
+| Marketer | Hours added following condition changes | Monthly | None yet |
+| Scheduler | Billable hours | Weekly | At least 1,000 |
+| Scheduler | Payroll hours | Weekly | At most billable minus 160 |
+| Scheduler | Caregiver terminations | Weekly | None yet |
+| Scheduler | Active client census | Weekly snapshot | None yet |
+| Scheduler | Missed shift hours | Weekly | None yet |
+| Scheduler | Unbillable overtime hours | Weekly | Strictly less than 40 |
+| RN / Client Care Coordinator | Client call cycle | Weekly | At least 30 |
+| RN / Client Care Coordinator | Client / intake assessments | Weekly | At least 3 |
+| RN / Client Care Coordinator | Assessment-to-sale conversion | Weekly | At least 75% |
+| RN / Client Care Coordinator | End of care | Weekly | None yet |
+| RN / Client Care Coordinator | RN assessments | Weekly | None yet |
+| RN / Client Care Coordinator | Hours added | Weekly | None yet |
+| Recruiter & Retention Manager | Caregivers hired | Monthly | At least 16 |
+| Recruiter & Retention Manager | 30-day retention | Monthly | At least 50% |
+| Recruiter & Retention Manager | 60-day retention | Monthly | At least 45% |
+| Recruiter & Retention Manager | 90-day / 3-month retention | Monthly | At least 20% |
+| Recruiter & Retention Manager | 6-month retention | Monthly | At least 15% |
+| Recruiter & Retention Manager | 1-year retention | Monthly | At least 13% |
+| Recruiter & Retention Manager | Source of hire | Monthly | Hires by channel |
+| Recruiter & Retention Manager | Contacts & engagement interactions | Weekly | At least 30 |
+| Recruiter & Retention Manager | Average time to hire | Monthly | At most 10 days |
+| Recruiter & Retention Manager | Placement after orientation | Monthly | At least 98% |
+| Recruiter & Retention Manager | Recognition participation | Monthly | None yet |
+| Recruiter & Retention Manager | National Caregiver Award nominations | Monthly, annual rollup | At least 5/year |
+| Recruiter & Retention Manager | Hiring events | Monthly | At least 1 |
+| Recruiter & Retention Manager | Retention events | Monthly, quarterly rollup | None yet |
+
+Retention denominators must include only the hire cohort eligible for that milestone, with a new cohort each month. For example, count the hires reaching day 30 during November, and how many were still active on day 30. Do not count the same eligible hire repeatedly in later months. This app records cohort totals; it does not calculate employment anniversaries from individual employee records.
+
+Conversion measures use the same assessment cohort for numerator and denominator. The care and marketing conversion rates are independent entries; reconcile them as a team if they describe the same assessments.
+
+Source-of-hire counts must equal the month's caregivers hired when both are reported. Channel volume/share identifies where hires originate; applicant-to-hire conversion and ROI would additionally require applicant counts and recruitment spending.
+
+## 7. Technical notes and maintenance
+
+- Frontend: HTML, CSS, vanilla JavaScript ES modules; no framework or charting dependencies.
+- Backend: Netlify Function, Node 22, `@netlify/blobs` pinned at `11.1.9`.
+- Storage: site-wide Blobs store, strong reads, one key per role/cadence/period, plus a configuration key. Data survives normal production redeployments of the same Netlify site. Deleting the site/store removes data.
+- Conditional writes use ETags. If two people edit the same report/settings, the second save receives a conflict instead of silently overwriting the first. Different reports use independent keys.
+- This is a small-team aggregate KPI store, not a transactional payroll system. No patient or caregiver records are required. Keep names and clinical details out of free-text notes.
+- API authentication uses an eight-hour signed HttpOnly, Secure, SameSite cookie. The shared code and session secret stay server-side. Mutations require the same origin; the API validates all values independently of the browser. A code-defined rate limit is included; confirm it appears in Netlify's deploy logs.
+- To revoke current sessions immediately, change `SESSION_SECRET` and redeploy. Changing only `APP_ACCESS_CODE` affects future unlocks; existing sessions remain valid until their eight-hour expiry.
+- Deploy previews on the same site can share site-wide Blobs. Use a separate staging site or distinct `KPI_STORE_NAME` and separate secrets for development.
+- State loading is limited to 5,000 reporting records (one role/week or role/month is one record). For a much larger history, add server-side date pagination. Custom dashboard ranges are limited to five years at a time.
+- This version does not schedule emails or Monday reminders. Due dates and reporting completeness are displayed in the app.
+
+Useful commands:
+
+```sh
+npm run check   # Syntax checks, automated tests, production frontend build
+npm test        # Business rules, authenticated API using a mock store, render smoke checks
+npm run build   # Copy frontend to dist and automatically select your supplied logo
+npm run demo    # Local sample-data server
+```
+
+The tests cover calendar/year boundaries, timezone handling, weighted rates, missing/zero data, census snapshots, annual totals, payroll caps, source reconciliation, historical goals, API access, invalid input, conflicting saves, and rendering all three views and metric detail dialogs. They use a mock Blobs store; they do not verify a live Netlify deployment or browser layout. The source package intentionally excludes installed dependencies and generated `dist` files.
+
+Official deployment references checked during development:
+
+- [Netlify Blobs API and conditional writes](https://docs.netlify.com/build/data-and-storage/netlify-blobs/)
+- [Netlify Functions API](https://docs.netlify.com/build/functions/api/)
+- [Environment variables for functions](https://docs.netlify.com/build/functions/environment-variables/)
+- [Code-based rate limiting](https://docs.netlify.com/manage/security/secure-access-to-sites/rate-limiting/)
+- [Netlify pricing](https://www.netlify.com/pricing/)
+
+## 8. Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| “Workspace setup needed” | Add both required environment variables with Functions scope, then redeploy. |
+| Logo is still a placeholder | Ensure the exact path is `public/amada-logo.webp`, commit the file, and rebuild. |
+| API does not run / response is HTML | Deploy the complete project with functions; do not upload only the static folder. |
+| Session does not stay unlocked | Use the HTTPS production URL and allow first-party cookies. |
+| A save reports a conflict | Your draft remains on screen. Copy it, refresh, and reconcile against the saved report. |
+| Monthly metric is missing in a weekly view | Its month-end may fall outside the range. Choose a full prior month. |
+| An average or percentage is blank | Check the denominator; zero eligible observations produce no result. |
+| A saved report still shows an old goal | This preserves the goal captured for that period. New periods use the new goal. |
+| Data appears missing after a site change | Confirm the same Netlify site and `KPI_STORE_NAME` are being used. Demo data is separate. |
+| Source-of-hire save is blocked | Source counts must equal the month's hires when both fields are provided. |
