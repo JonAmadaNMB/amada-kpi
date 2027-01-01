@@ -151,7 +151,7 @@ test('reordered query fields and URL fragments cannot evade repeated-page detect
   }
 });
 test('the pagination fix bypasses previously cached scheduling warnings without touching saved reports', async () => {
-  const store = memoryStore(), newKey = schedulingCacheKey(env, '2024-04-07'), oldKey = newKey.replace('/v4/', '/v3/');
+  const store = memoryStore(), newKey = schedulingCacheKey(env, '2024-04-07'), oldKey = newKey.replace('/v5/', '/v4/').replace('/shift-start/', '/');
   await store.setJSON(oldKey, { payloadVersion: 1, start: '2024-04-07', method: 'scheduled-visits-v1', calculatedAt: new Date().toISOString(), metrics: { billable: { value: 0, blocked: true, reasons: ['unsupported scheduling pagination parameter'] } } });
   const savedReport = { values: { billable: { value: 42 } }, notes: 'Saved report' };
   await store.setJSON('entries/scheduling/weekly/2024-04-07', savedReport);
@@ -266,4 +266,59 @@ test('schedule rate-limit responses do not trigger batch splitting or additional
   } });
   assert.equal(requests, 1); assert.equal(result.scheduleLookup.fallbackRequests, 0);
   assert.match(result.metrics.billable.reasons[0], /HTTP 429/);
+});
+test('a rejected single reference can be recovered with the documented combined ID and date filters', async () => {
+  const queries = [];
+  const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => {
+    if (url.includes('/visits')) return response('visits', [visit]);
+    const query = new URL(url).searchParams; queries.push(query);
+    assert.equal(query.get('scheduleIds'), '1');
+    if (!query.has('startDate')) return new Response(JSON.stringify({ errors: ['startDate and endDate are required: PRIVATE_VALUE'] }), { status: 422 });
+    assert.equal(query.get('startDate'), '2024-04-06'); assert.equal(query.get('endDate'), '2024-04-14');
+    return response('schedules', [schedule]);
+  } });
+  assert.equal(queries.length, 2); assert.equal(result.scheduleLookup.found, 1); assert.equal(result.scheduleLookup.fallbackRequests, 0);
+  assert.equal(result.metrics.billable.value, 8); assert.equal(result.metrics.billable.blocked, false); assert.equal(result.warnings.length, 0);
+});
+test('zero references rejected with HTTP 422 retain complete people counts and disclose only known validation fields', async () => {
+  const visits = Array.from({ length: 18 }, (_, index) => ({ ...visit, id: 'v=' + (index + 1) + ':s=0:d=2024-04-08' }));
+  let requests = 0;
+  const store = memoryStore();
+  const result = await getSchedulingDefaults({ store, env, start: '2024-04-07', fetchImpl: async url => {
+    if (url.includes('/visits')) return response('visits', visits);
+    requests++;
+    if (new URL(url).searchParams.has('scheduleIds')) return new Response(JSON.stringify({ errors: ['Invalid scheduleIds PRIVATE_NAME PRIVATE_TOKEN <script>alert(1)</script>'] }), { status: 422 });
+    return response('schedules', [schedule]); // A different schedule is never a match for zero.
+  } });
+  assert.equal(requests, 3); assert.equal(result.scheduleLookup.found, 0); assert.equal(result.scheduleLookup.unavailable, 1);
+  for (const field of ['billable', 'payroll']) {
+    assert.equal(result.metrics[field].blocked, true); assert.equal(result.metrics[field].reviewVisitCount, 18);
+    assert.match(result.metrics[field].reasons.join(' '), /zero schedule reference/);
+    assert.match(result.metrics[field].reasons.join(' '), /Validation mentions: scheduleIds/);
+  }
+  assert.equal(result.metrics.census.value, 1); assert.equal(result.metrics['active-caregivers'].value, 1);
+  const serialized = JSON.stringify([result, [...store.records]]);
+  for (const value of ['PRIVATE_', '<script>', '"scheduleId"', '"caregiverId"', visits[0].id]) assert.ok(!serialized.includes(value));
+});
+test('carry-in visits neither request schedules nor block start-week hour defaults', async () => {
+  const carry = { ...visit, id: 's=99:d=2024-04-06', scheduledStartDate: '2024-04-06T23:00:00-04:00', scheduledEndDate: '2024-04-07T03:00:00-04:00', client: { id: 99 }, caregiver: { id: 99 } };
+  const overnight = { ...visit, scheduledStartDate: '2024-04-13T22:00:00-04:00', scheduledEndDate: '2024-04-14T06:00:00-04:00' };
+  const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => {
+    if (url.includes('/visits')) return response('visits', [carry, overnight]);
+    assert.equal(new URL(url).searchParams.get('scheduleIds'), '1'); return response('schedules', [schedule]);
+  } });
+  assert.equal(result.includedVisits, 2); assert.equal(result.hourVisits, 1);
+  assert.equal(result.metrics.billable.value, 8); assert.equal(result.metrics.payroll.value, 8);
+  assert.equal(result.metrics.census.value, 2); assert.ok(Object.values(result.metrics).every(metric => !metric.blocked));
+});
+test('permission and rate-limit failures on a combined-filter retry stop further schedule requests', async () => {
+  for (const status of [401, 403, 429]) {
+    let calls = 0;
+    const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => {
+      if (url.includes('/visits')) return response('visits', [visit]);
+      calls++; return new Response('{}', { status: calls === 1 ? 422 : status });
+    } });
+    assert.equal(calls, 2); assert.equal(result.scheduleLookup.fallbackRequests, 0);
+    assert.equal(result.metrics.billable.blocked, true); assert.match(result.metrics.billable.reasons.join(' '), new RegExp('HTTP ' + status));
+  }
 });

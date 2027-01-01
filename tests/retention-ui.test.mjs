@@ -194,11 +194,12 @@ test('saved-report fallback uses one cadence and never adds overlapping weekly a
 });
 const scheduleDefaults = (start = '2024-04-07') => ({ ...D.calculateSchedulingDefaults([{ id: 's=1:d=2024-04-08', clientId: 10, caregiverId: 20, scheduledStartDate: '2024-04-08T09:00:00-04:00', scheduledEndDate: '2024-04-08T17:00:00-04:00', type: 'Hourly', removed: false }], [{ scheduleId: 1, type: 'Hourly', doNotBill: false, doNotPay: false }], start), configured: true, source: 'AxisCare', calculatedAt: new Date().toISOString() });
 test('time-to-hire defaults prefill numerator and denominator without replacing partial manual input', async () => {
-  const calculated = D.calculateTimeToHire([{ id: 1, hireDate: '2024-04-07', interviewDate: '2024-04-01', startDate: '2024-04-10' }], { start: '2024-04-01', end: '2024-04-30' });
+  const calculated = D.calculateTimeToHire([{ id: 1, hireDate: '2024-04-07', interviewDate: '2024-04-01', startDate: '2024-04-10', classCodes: [] }, { id: 2, hireDate: '2024-04-08', startDate: null, classCodes: [] }, { id: 3, hireDate: '2024-04-09', interviewDate: '2024-04-01', startDate: '2024-04-20', classCodes: ['DNR'] }], { start: '2024-04-01', end: '2024-04-30' });
   const f = await fixture(async () => new Response(JSON.stringify({ ...withHiring('2024-04'), timeToHire: calculated })));
   f.ui.entryView(); await settle();
   assert.equal(f.fields.get('time-to-hire__numerator').value, '9'); assert.equal(f.fields.get('time-to-hire__denominator').value, '1');
   assert.match(f.node('#calculated-info-time-to-hire').innerHTML, /9 days/);
+  assert.match(f.node('#calculated-info-time-to-hire').innerHTML, /Excluded: 1 without a start date; 1 DNR/);
   f.fields.get('time-to-hire__numerator').value = '0'; f.fields.get('time-to-hire__denominator').value = '';
   await f.ui.loadRetentionDefaults({ refresh: true });
   assert.equal(f.fields.get('time-to-hire__numerator').value, '0'); assert.equal(f.fields.get('time-to-hire__denominator').value, '');
@@ -261,6 +262,7 @@ test('weekly hiring averages appear on KPI cards and in weekly entry context wit
 });
 test('the schedule summary names blocked KPIs, review record counts and available defaults', async () => {
   const result = scheduleDefaults();
+  result.hourVisits = 3;
   result.metrics.billable.blocked = true; result.metrics.billable.reasons = ['Billing settings unavailable.']; result.metrics.billable.reviewVisitCount = 3;
   result.metrics.payroll.blocked = true; result.metrics.payroll.reasons = ['Payroll settings unavailable.']; result.metrics.payroll.reviewVisitCount = 2;
   result.scheduleLookup = { requested: 4, found: 3, unavailable: 1, requests: 1 };
@@ -273,6 +275,7 @@ test('the schedule summary names blocked KPIs, review record counts and availabl
   assert.match(html, /Billable hours · 3 visit records/); assert.match(html, /Payroll hours · 2 visit records/);
   assert.match(html, /Billing settings unavailable/); assert.match(html, /Found 3 of 4 referenced schedules/);
   assert.match(html, /Available calculated defaults: Active client census, Active caregivers/);
+  assert.match(html, /Hour totals use 3 visits starting this week/); assert.match(html, /Each full shift belongs to its start week/);
   assert.equal(f.fields.get('billable__value').value, '55'); assert.equal(f.fields.get('payroll__value').value, '44');
 });
 test('archived scheduling KPIs do not produce a warning for fields that are not shown', async () => {

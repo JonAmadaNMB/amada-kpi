@@ -1,7 +1,7 @@
-import { addDays, calculateSchedulingDefaults, requiredScheduleIds, requiredCaregiverIds, scheduleComparison, periodEnd, today, validCalendarDate, weekStart } from '../public/domain.js';
+import { addDays, calculateSchedulingDefaults, requiredScheduleIds, requiredCaregiverIds, scheduleComparison, periodEnd, today, validCalendarDate, weekStart, SCHEDULING_METHOD } from '../public/domain.js';
 import { AxisCareError, axisCareConfigured } from './axiscare.mjs';
 const VERSION = '2023-10-01'; // Visits and Schedules document this version separately from Caregivers.
-export const schedulingCacheKey = (env, start) => 'scheduling-defaults/v4/' + env.AXISCARE_SITE_NUMBER + '/' + VERSION + '/exclude-dnr/' + start;
+export const schedulingCacheKey = (env, start) => 'scheduling-defaults/v5/' + env.AXISCARE_SITE_NUMBER + '/' + VERSION + '/exclude-dnr/shift-start/' + start;
 // Pagination query fields belong to AxisCare. Preserve their names, order and
 // opaque values; only populated record filters or changed dates alter our scope.
 const scopeFilters = new Set(['assigned', 'verified', 'clientids', 'caregiverids', 'scheduleids', 'visitids', 'classcodes', 'classlabels', 'clientadminids', 'clientadminusernames', 'clientclasscodes', 'clientclasslabels', 'caregiveradminids', 'caregiveradminusernames', 'caregiverclasscodes', 'caregiverclasslabels', 'regionids', 'regionnames', 'servicecode', 'servicedescription', 'servicedefinition', 'updatedsincedate', 'requestedsensitivefields', 'statuses', 'filter', 'filters']);
@@ -31,10 +31,24 @@ async function readCollection({ env, collection, query, fetchImpl, prune, deadli
     try {
       response = await fetchImpl(next.href, { headers: { Accept: 'application/json', Authorization: 'Bearer ' + env.AXISCARE_API_TOKEN.trim(), 'X-AxisCare-Api-Version': apiVersion }, redirect: 'error', signal: AbortSignal.timeout(Math.min(8000, Math.max(1, deadline - Date.now()))) });
     } catch { throw new AxisCareError('AxisCare scheduling could not be reached. Existing entries are unchanged.'); }
-    if (response.status === 401 || response.status === 403) throw new AxisCareError('AxisCare denied ' + collection + ' access (HTTP ' + response.status + '). The API token needs ' + ({ visits: 'Visits Read', schedules: 'Schedules Read', caregivers: 'Caregivers Read' }[collection]) + ' permission.');
+    if (response.status === 401 || response.status === 403) {
+      const error = new AxisCareError('AxisCare denied ' + collection + ' access (HTTP ' + response.status + '). The API token needs ' + ({ visits: 'Visits Read', schedules: 'Schedules Read', caregivers: 'Caregivers Read' }[collection]) + ' permission.');
+      error.upstreamStatus = response.status; throw error;
+    }
     if (response.status !== 200) {
       const mode = query.scheduleIds ? 'by schedule ID' : query.classCodes ? 'by caregiver class' : 'by date range';
-      const error = new AxisCareError('AxisCare ' + collection + ' request (' + mode + ') returned HTTP ' + response.status + '. No complete defaults were taken from that response.');
+      let validation = '';
+      if (response.status === 422 && collection === 'schedules') {
+        // Inspect documented error strings only for known parameter names. Never
+        // expose arbitrary upstream text, identifiers or values to the browser.
+        try {
+          const body = await response.json();
+          const messages = Array.isArray(body.errors) ? body.errors.filter(value => typeof value === 'string').join(' ').slice(0, 8192) : '';
+          const fields = ['scheduleIds', 'startDate', 'endDate', 'clientIds', 'caregiverIds', 'serviceCode', 'serviceDescription'].filter(field => new RegExp('\\b' + field + '\\b', 'i').test(messages));
+          if (fields.length) validation = ' Validation mentions: ' + fields.join(', ') + '.';
+        } catch { /* The HTTP status remains useful without a readable body. */ }
+      }
+      const error = new AxisCareError('AxisCare ' + collection + ' request (' + mode + ') returned HTTP ' + response.status + '.' + validation + ' No complete defaults were taken from that response.');
       error.upstreamStatus = response.status;
       throw error;
     }
@@ -71,6 +85,18 @@ async function readReferencedSchedules({ ids, env, fetchImpl, deadline, fallback
       if (rejectedBatch || [500, 502, 503, 504].includes(error.upstreamStatus)) mayUseCatalog = true;
       if (error.upstreamStatus !== 404) errors.add(error.message);
       if (error.upstreamStatus !== 404 && !rejectedBatch) throw error;
+      if (batch.length === 1 && [400, 422].includes(error.upstreamStatus) && fallbackQuery) {
+        try {
+          // Both date and ID filters are documented. Some responses reject ID
+          // mode alone. Never accept catalog rows for a different reference.
+          const rows = await readCollection({ env, collection: 'schedules', query: { ...fallbackQuery, scheduleIds: batch[0] }, fetchImpl, prune: pruneSchedule, deadline, requestBudget });
+          schedules.push(...rows.filter(row => String(row.scheduleId) === batch[0]));
+        } catch (retryError) {
+          if (!(retryError instanceof AxisCareError)) throw retryError;
+          if ([401, 403, 429].includes(retryError.upstreamStatus)) throw retryError;
+          errors.add(retryError.message);
+        }
+      }
       // An unavailable/inactive client's schedule can make a whole batch 404.
       // Isolate it while keeping successful, complete lookups for other IDs.
       if (batch.length > 1) {
@@ -84,6 +110,7 @@ async function readReferencedSchedules({ ids, env, fetchImpl, deadline, fallback
     for (let i = 0; i < ids.length; i += 25) await loadBatch(ids.slice(i, i + 25));
   } catch (error) {
     if (!(error instanceof AxisCareError)) throw error;
+    if ([401, 403, 429].includes(error.upstreamStatus)) mayUseCatalog = false;
     errors.add(error.message);
   }
   let found = new Set(schedules.map(row => String(row.scheduleId)));
@@ -125,7 +152,7 @@ export async function getSchedulingDefaults({ store, env, start, refresh = false
   if (!axisCareConfigured(env)) return { configured: false, message: 'Connect AxisCare using the server-only site number and API token, with Visits Read and Schedules Read permission.' };
   const key = schedulingCacheKey(env, start), record = await store.getWithMetadata(key, { type: 'json' }), cached = record?.data;
   const age = Date.now() - Date.parse(cached?.calculatedAt);
-  if (!refresh && cached?.payloadVersion === 3 && cached.caregiverClassFilter?.code === 'DNR' && cached.start === start && cached.method === 'scheduled-visits-v1' && age >= 0 && age < 6 * 60 * 60 * 1000) return { ...cached, cached: true };
+  if (!refresh && cached?.payloadVersion === 4 && cached.caregiverClassFilter?.code === 'DNR' && cached.start === start && cached.method === SCHEDULING_METHOD && age >= 0 && age < 6 * 60 * 60 * 1000) return { ...cached, cached: true };
   const deadline = Date.now() + 40000;
   // One padding day captures overnight visits crossing either week boundary.
   const query = { startDate: addDays(start, -1), endDate: addDays(periodEnd(start, 'weekly'), 1) };

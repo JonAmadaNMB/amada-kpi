@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { getRetentionDefaults, fetchCaregivers, retentionCacheKey, getHiringDefaults, hiringCacheKey } from '../server/axiscare.mjs';
 import { createHandler } from '../server/api-core.mjs';
 const env = { APP_ACCESS_CODE: 'a-long-test-team-code', SESSION_SECRET: 'a-long-test-secret-at-least-32-characters', AXISCARE_SITE_NUMBER: '12345', AXISCARE_API_TOKEN: 'test-token-not-a-real-secret' };
-const row = { id: 1, hireDate: '2024-01-16', terminationDate: null, status: { active: false, label: 'Inactive' }, referredBy: { name: 'Indeed', type: 'Recruitment channel' }, firstName: 'DO_NOT_STORE_THIS_NAME' };
+const row = { id: 1, classes: [], hireDate: '2024-01-16', terminationDate: null, status: { active: false, label: 'Inactive' }, referredBy: { name: 'Indeed', type: 'Recruitment channel' }, firstName: 'DO_NOT_STORE_THIS_NAME' };
 const response = (rows, nextPage = null) => new Response(JSON.stringify({ success: true, results: { caregivers: rows, nextPage }, errors: [] }), { status: 200 });
 function memoryStore() {
   const records = new Map(); let sequence = 0;
@@ -21,6 +21,7 @@ test('AxisCare reads every page without a status filter and immediately strips u
   assert.equal(calls[0].options.headers.Authorization, 'Bearer ' + env.AXISCARE_API_TOKEN);
   assert.equal(rows[0].firstName, undefined); assert.equal(rows[0].status.active, undefined);
   assert.deepEqual(rows[0].referredBy, { name: 'Indeed', type: 'Recruitment channel' });
+  assert.deepEqual(rows[0].classCodes, []); assert.equal(rows[0].classes, undefined);
 });
 test('untrusted pagination can never forward the token to another host', async () => {
   let calls = 0;
@@ -113,6 +114,39 @@ test('AxisCare interview/start dates reach weekly and monthly time-to-hire defau
   const entry = { roleId: 'recruiting', cadence: 'weekly', start: '2024-04-07', notes: '', values: { 'time-to-hire-weekly': { numerator: 20, denominator: 2 } } };
   const saved = await (await handler(req('entry', 'PUT', { entry }, cookie))).json();
   assert.equal(saved.entry.retentionSources['time-to-hire-weekly'].source, 'AxisCare'); assert.equal(saved.entry.goals['time-to-hire-weekly'].max, 10);
+  assert.equal(saved.entry.retentionSources['time-to-hire-weekly'].method, 'interview-to-start-started-exclude-dnr-v2');
   const serialized = JSON.stringify([...store.records]);
   assert.ok(!serialized.includes('"interviewDate"')); assert.ok(!serialized.includes('"startDate"')); assert.ok(!serialized.includes(row.firstName));
+});
+test('weekly and monthly time-to-hire exclude caregivers without a start date and class DNR without changing hire/source totals', async () => {
+  const rows = [
+    { ...row, hireDate: '2024-04-08', interviewDate: '2024-04-01', startDate: '2024-04-09', classes: [{ code: 'KEEP', label: 'Exclude from all shift recommendations' }] },
+    { ...row, id: 2, hireDate: '2024-04-08', interviewDate: null, startDate: null },
+    { ...row, id: 3, hireDate: '2024-04-09', interviewDate: '2024-04-01', startDate: '2024-04-29', classes: [{ code: ' dnr ', label: 'PRIVATE_CLASS_LABEL' }] }
+  ];
+  const store = memoryStore(), fetchImpl = async () => response(rows);
+  const weekly = await getHiringDefaults({ store, env, start: '2024-04-07', end: '2024-04-13', cadence: 'weekly', fetchImpl });
+  const monthly = await getRetentionDefaults({ store, env, month: '2024-04', fetchImpl });
+  for (const result of [weekly, monthly]) {
+    assert.equal(result.timeToHire.numerator, 8); assert.equal(result.timeToHire.denominator, 1); assert.equal(result.timeToHire.average, 8);
+    assert.equal(result.timeToHire.excludedWithoutStartDate, 1); assert.equal(result.timeToHire.excludedDnr, 1); assert.equal(result.timeToHire.blocked, false);
+    assert.equal(result.hiring.totalHired, 3); assert.equal(result.hiring.sources[0].count, 3);
+  }
+  const serialized = JSON.stringify([weekly, monthly, [...store.records]]);
+  for (const value of ['PRIVATE_CLASS_LABEL', '"classCodes"', '"classes"', row.firstName]) assert.ok(!serialized.includes(value));
+});
+test('new time-to-hire caches bypass earlier complete-cohort calculations and preserve saved reports', async () => {
+  const store = memoryStore();
+  const weeklyKey = hiringCacheKey(env, '2024-04-07', '2024-04-13', 'weekly'), monthlyKey = retentionCacheKey(env, '2024-04');
+  const stale = { calculatedAt: new Date().toISOString(), timeToHire: { method: 'interview-to-start-hire-cohort-v1', denominator: 20 }, hiring: {} };
+  await store.setJSON(weeklyKey.replace('/v3/', '/v2/'), stale);
+  await store.setJSON(monthlyKey.replace('/with-dates-v4/', '/with-dates-v3/'), stale);
+  const saved = { values: { 'time-to-hire-weekly': { numerator: 20, denominator: 2 } } };
+  await store.setJSON('entries/recruiting/weekly/2024-04-07', saved);
+  let calls = 0; const fetchImpl = async () => { calls++; return response([{ ...row, hireDate: '2024-04-08', interviewDate: '2024-04-01', startDate: '2024-04-09' }]); };
+  const weekly = await getHiringDefaults({ store, env, start: '2024-04-07', end: '2024-04-13', cadence: 'weekly', fetchImpl });
+  const monthly = await getRetentionDefaults({ store, env, month: '2024-04', fetchImpl });
+  assert.equal(calls, 2); assert.equal(weekly.cached, false); assert.equal(monthly.cached, false);
+  assert.equal(weekly.timeToHire.denominator, 1); assert.equal(monthly.timeToHire.denominator, 1);
+  assert.deepEqual(store.records.get('entries/recruiting/weekly/2024-04-07').data, saved);
 });

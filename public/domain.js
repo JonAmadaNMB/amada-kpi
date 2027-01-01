@@ -58,9 +58,12 @@ export const MAX_SOURCE_CHANNELS = 200;
 export const MAX_SOURCE_NAME_LENGTH = 200;
 export const hiringFieldIds = cadence => cadence === 'weekly' ? { hired: 'hired-weekly', sources: 'sources-weekly' } : { hired: 'hired', sources: 'sources' };
 export const timeToHireId = cadence => cadence === 'weekly' ? 'time-to-hire-weekly' : 'time-to-hire';
+export const TIME_TO_HIRE_METHOD = 'interview-to-start-started-exclude-dnr-v2';
 export const SCHEDULING_IDS = ['billable', 'payroll', 'census', 'active-caregivers'];
+export const SCHEDULING_METHOD = 'scheduled-shift-start-v2';
+const BILLABLE_DESCRIPTION = 'Full scheduled hours for eligible visits starting in this Sunday–Saturday week, including open billable visits and hours after Saturday midnight. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.';
 export function timeToHireMetric(cadence = 'monthly') {
-  return metric(timeToHireId(cadence), 'recruiting', `Average time to hire${cadence === 'weekly' ? ' · weekly' : ''}`, cadence, 'days', goal(null, 10), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total calendar days from interview to start', denominatorLabel: 'Caregivers hired in this period', description: 'For caregivers whose hire date falls in this report period, average start date minus interview date. Counts include later departures. Missing or invalid dates require review before applying the default.' });
+  return metric(timeToHireId(cadence), 'recruiting', `Average time to hire${cadence === 'weekly' ? ' · weekly' : ''}`, cadence, 'days', goal(null, 10), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total calendar days from interview to start', denominatorLabel: 'Hires in this period with a start date, excluding DNR', description: 'For caregivers hired in this report period who have a start date and do not have current class code DNR, average start date minus interview date. Excludes caregivers without a start date from both total days and caregiver count. Includes later departures. Invalid dates or unverified classes require review.' });
 }
 export function activeCaregiversMetric() {
   return metric('active-caregivers', 'scheduling', 'Active caregivers · scheduled', 'weekly', 'count', goal(null, null, { dynamic: 'census', comparison: 'equal' }), { aggregation: 'latest', description: 'Unique caregivers assigned to non-removed visits overlapping this Sunday–Saturday week, excluding caregivers with current AxisCare class code DNR (Exclude from all shift recommendations). Goal equals this same week’s active client census. Current Active/Inactive status is not used.' });
@@ -81,6 +84,12 @@ export function upgradeConfig(input) {
   for (const m of [timeToHireMetric('weekly'), activeCaregiversMetric()]) if (!config.metrics.some(existing => existing.id === m.id)) config.metrics.push(m);
   const timeToHire = config.metrics.find(m => m.id === 'time-to-hire');
   if (timeToHire && !timeToHire.description) Object.assign(timeToHire, { description: timeToHireMetric().description, numeratorLabel: timeToHireMetric().numeratorLabel });
+  for (const cadence of ['weekly', 'monthly']) {
+    const m = config.metrics.find(item => item.id === timeToHireId(cadence)), updated = timeToHireMetric(cadence);
+    if (!m) continue;
+    if (m.denominatorLabel === 'Caregivers hired in this period') m.denominatorLabel = updated.denominatorLabel;
+    if (m.description === 'For caregivers whose hire date falls in this report period, average start date minus interview date. Counts include later departures. Missing or invalid dates require review before applying the default.') m.description = updated.description;
+  }
   const census = config.metrics.find(m => m.id === 'census');
   if (census?.description === 'Snapshot at the end of the week. The dashboard shows the latest snapshot, never a sum.') census.description = 'Unique clients with non-removed scheduled visits overlapping this reporting week. Dashboard shows the latest reported week; weekly averages are shown separately.';
   for (const m of config.metrics) if (RETENTION_IDS.includes(m.id)) {
@@ -89,6 +98,8 @@ export function upgradeConfig(input) {
   }
   const caregivers = config.metrics.find(m => m.id === 'active-caregivers');
   if (caregivers?.description === 'Unique caregivers assigned to non-removed visits overlapping this Sunday–Saturday week. Goal equals this same week’s active client census. Current Active/Inactive status is not used.') caregivers.description = activeCaregiversMetric().description;
+  const billable = config.metrics.find(m => m.id === 'billable');
+  if (billable?.description === 'Scheduled visit hours eligible for billing, including open visits. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.') billable.description = BILLABLE_DESCRIPTION;
   config.version = Math.max(5, config.version || 1);
   return config;
 }
@@ -99,7 +110,7 @@ export function defaultConfig() {
     metric('marketing-conversion', 'marketing', 'Assessment-to-sale conversion', 'weekly', 'percent', goal(75), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Assessments converted to sales', denominatorLabel: 'Assessments in the same cohort', description: 'Use the same assessment cohort in both counts. A zero denominator is not a 0% result.' }),
     metric('new-clients', 'marketing', 'New clients', 'weekly', 'count', goal(3)),
     metric('condition-hours', 'marketing', 'Hours added · condition changes', 'monthly', 'hours', goal(), { description: 'Additional hours for existing clients following a condition change.' }),
-    metric('billable', 'scheduling', 'Billable hours', 'weekly', 'hours', goal(1000), { description: 'Scheduled visit hours eligible for billing, including open visits. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.' }),
+    metric('billable', 'scheduling', 'Billable hours', 'weekly', 'hours', goal(1000), { description: BILLABLE_DESCRIPTION }),
     metric('payroll', 'scheduling', 'Payroll hours', 'weekly', 'hours', goal(null, null, { dynamic: 'billable', offset: 160 }), { description: 'Maximum = billable hours in this same week minus 160, with a floor of zero.' }),
     metric('terminations', 'scheduling', 'Caregiver terminations', 'weekly', 'count', goal()),
     metric('census', 'scheduling', 'Active client census', 'weekly', 'count', goal(), { aggregation: 'latest', description: 'Unique clients with non-removed scheduled visits overlapping this reporting week. Dashboard shows the latest reported week; weekly averages are shown separately.' }),
@@ -305,21 +316,27 @@ export function calculateRecruitingDefaults(caregivers, month) {
 }
 export function calculateTimeToHire(caregivers, range, asOf = today()) {
   if (!validCalendarDate(range.start) || !validCalendarDate(range.end) || range.start > range.end) throw Error('Invalid time-to-hire range.');
-  const seen = new Map(), issues = { missingHireDates: 0, invalidHireDates: 0, conflictingRecords: 0, missingInterviewDates: 0, invalidInterviewDates: 0, missingStartDates: 0, invalidStartDates: 0, reversedDates: 0, futureStarts: 0 };
-  let numerator = 0, denominator = 0, eligible = 0;
+  const seen = new Map(), issues = { missingHireDates: 0, invalidHireDates: 0, conflictingRecords: 0, missingInterviewDates: 0, invalidInterviewDates: 0, invalidStartDates: 0, reversedDates: 0, futureStarts: 0, unverifiedClasses: 0 };
+  let numerator = 0, denominator = 0, eligible = 0, excludedWithoutStartDate = 0, excludedDnr = 0;
   for (const c of caregivers) {
     const id = String(c.id ?? '');
     if (!id) throw Error('Caregiver records need an ID.');
-    const signature = JSON.stringify([c.hireDate ?? null, c.interviewDate ?? null, c.startDate ?? null]);
+    const codes = Array.isArray(c.classCodes) ? [...new Set(c.classCodes.map(code => typeof code === 'string' ? code.trim().toUpperCase() : null))].sort() : null;
+    const noStartDate = c.startDate == null || typeof c.startDate === 'string' && c.startDate.trim() === '';
+    const signature = noStartDate || codes?.includes('DNR') ? 'excluded' : JSON.stringify([c.hireDate ?? null, c.interviewDate ?? null, c.startDate, codes]);
     if (seen.has(id)) { if (seen.get(id) !== signature) issues.conflictingRecords++; continue; }
     seen.set(id, signature);
+    const inRange = validCalendarDate(c.hireDate) && c.hireDate >= range.start && c.hireDate <= range.end;
+    if (codes?.includes('DNR')) { if (inRange) excludedDnr++; continue; }
+    if (noStartDate) { if (inRange) excludedWithoutStartDate++; continue; }
     if (!c.hireDate) { issues.missingHireDates++; continue; }
     if (!validCalendarDate(c.hireDate)) { issues.invalidHireDates++; continue; }
     if (c.hireDate < range.start || c.hireDate > range.end) continue;
+    if (!codes || codes.some(code => !code)) { issues.unverifiedClasses++; continue; }
     eligible++;
     const before = Object.values(issues).reduce((n, value) => n + value, 0);
     if (!c.interviewDate) issues.missingInterviewDates++; else if (!validCalendarDate(c.interviewDate)) issues.invalidInterviewDates++;
-    if (!c.startDate) issues.missingStartDates++; else if (!validCalendarDate(c.startDate)) issues.invalidStartDates++;
+    if (!validCalendarDate(c.startDate)) issues.invalidStartDates++;
     if (Object.values(issues).reduce((n, value) => n + value, 0) !== before) continue;
     if (c.startDate < c.interviewDate) { issues.reversedDates++; continue; }
     if (c.startDate > asOf) { issues.futureStarts++; continue; }
@@ -329,10 +346,11 @@ export function calculateTimeToHire(caregivers, range, asOf = today()) {
   const reasons = [];
   if (issues.missingHireDates || issues.invalidHireDates) reasons.push('Valid hire dates are needed to identify the complete reporting cohort.');
   if (issues.conflictingRecords) reasons.push('Duplicate caregiver records have conflicting hiring dates.');
-  if (issues.missingInterviewDates || issues.invalidInterviewDates || issues.missingStartDates || issues.invalidStartDates) reasons.push('Some caregivers hired in this period need valid interview and start dates.');
+  if (issues.missingInterviewDates || issues.invalidInterviewDates || issues.invalidStartDates) reasons.push('Some included caregivers need valid interview and start dates.');
+  if (issues.unverifiedClasses) reasons.push('Caregiver class codes could not be verified for every included hire. The DNR exclusion needs review.');
   if (issues.reversedDates) reasons.push('Some start dates precede the interview date.');
   if (issues.futureStarts) reasons.push('Some caregivers in this hiring cohort have not reached their start date yet.');
-  return { numerator, denominator, average: denominator ? numerator / denominator : null, eligible, blocked: reasons.length > 0, reasons, issues, method: 'interview-to-start-hire-cohort-v1' };
+  return { numerator, denominator, average: denominator ? numerator / denominator : null, eligible, excludedWithoutStartDate, excludedDnr, blocked: reasons.length > 0, reasons, issues, method: TIME_TO_HIRE_METHOD };
 }
 
 // Resolve Eastern calendar boundaries without assuming a fixed UTC offset.
@@ -362,7 +380,7 @@ export function requiredScheduleIds(visits, start) {
   for (const visit of visits) {
     if (visit.removed === true) continue;
     const a = scheduledInstant(visit.scheduledStartDate), b = scheduledInstant(visit.scheduledEndDate), id = visitScheduleId(visit.id);
-    if (id != null && Number.isFinite(a) && Number.isFinite(b) && b > a && Math.min(b, until) > Math.max(a, from)) ids.add(id);
+    if (id != null && Number.isFinite(a) && Number.isFinite(b) && b > a && a >= from && a < until) ids.add(id);
   }
   return [...ids].sort();
 }
@@ -411,7 +429,7 @@ export function calculateSchedulingDefaults(visits, schedules, start, { schedule
     if (!reviewRecords[id].has(message)) reviewRecords[id].set(message, new Set());
     reviewRecords[id].get(message).add(recordId);
   });
-  let billable = 0, payroll = 0, includedVisits = 0;
+  let billable = 0, payroll = 0, includedVisits = 0, hourVisits = 0;
   for (const s of schedules) {
     const id = String(s.scheduleId);
     if (scheduleMap.has(id) && JSON.stringify(scheduleMap.get(id)) !== JSON.stringify(s)) conflictingSchedules.add(id);
@@ -434,9 +452,19 @@ export function calculateSchedulingDefaults(visits, schedules, start, { schedule
       if (excluded.has(caregiver)) excludedCaregivers.add(caregiver); else caregivers.add(caregiver);
       if (caregiverClassError) issue(['active-caregivers'], caregiverClassError, id);
     }
-    else if (v.caregiverId === undefined) issue(['active-caregivers', 'payroll'], 'Some visits have unknown caregiver assignments.', id);
+    else if (v.caregiverId === undefined) issue(['active-caregivers'], 'Some visits have unknown caregiver assignments.', id);
+    // Attribute the entire shift to its scheduled start week. A carry-in visit
+    // still establishes participation above, but never adds this week's hours
+    // or requires billing/payroll metadata for this week's hour totals.
+    if (a < from || a >= until) continue;
+    hourVisits++;
+    if (v.caregiverId === undefined) issue(['payroll'], 'Some visits have unknown caregiver assignments.', id);
     const scheduleId = visitScheduleId(id), s = scheduleId == null ? null : scheduleMap.get(scheduleId);
     if (!s || conflictingSchedules.has(scheduleId)) {
+      if (!s && (scheduleId === '0' || scheduleId == null)) {
+        const message = scheduleId === '0' ? 'Some starting visits have a zero schedule reference, and AxisCare did not return matching billing/payroll settings.' : 'Some starting visits do not have a readable schedule reference, so their billing/payroll settings cannot be matched.';
+        issue(v.caregiverId != null ? ['billable', 'payroll'] : ['billable'], message, id);
+      }
       issue(['billable'], scheduleError || (conflictingSchedules.has(scheduleId) ? 'A referenced schedule has conflicting billing settings.' : 'Billing settings could not be retrieved for every referenced schedule. Some historical or inactive-client schedules may be unavailable.'), id);
       if (v.caregiverId != null) issue(['payroll'], scheduleError || (conflictingSchedules.has(scheduleId) ? 'A referenced schedule has conflicting payroll settings.' : 'Payroll settings could not be retrieved for every referenced schedule. Some historical or inactive-client schedules may be unavailable.'), id);
       continue;
@@ -445,18 +473,18 @@ export function calculateSchedulingDefaults(visits, schedules, start, { schedule
     if (typeof s.doNotBill !== 'boolean') issue(['billable'], 'Some schedules do not expose a do-not-bill setting.', id);
     else if (!s.doNotBill) {
       if (!hourly) issue(['billable'], 'Non-hourly or unrecognized visit types need manual review before they can be expressed as billable hours.', id);
-      else billable += overlap / 3600000;
+      else billable += (b - a) / 3600000;
     }
     if (v.caregiverId != null) {
       if (typeof s.doNotPay !== 'boolean') issue(['payroll'], 'Some schedules do not expose a do-not-pay setting.', id);
       else if (!s.doNotPay) {
         if (!hourly) issue(['payroll'], 'Non-hourly or unrecognized visit types need manual review before they can be expressed as payroll hours.', id);
-        else payroll += overlap / 3600000;
+        else payroll += (b - a) / 3600000;
       }
     }
   }
   const values = { billable: Math.round(billable * 100) / 100, payroll: Math.round(payroll * 100) / 100, census: clients.size, 'active-caregivers': caregivers.size };
-  return { payloadVersion: 3, cadence: 'weekly', start, end, method: 'scheduled-visits-v1', includedVisits, excludedCaregiverCount: excludedCaregivers.size, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], reviewVisitCount: new Set([...reviewRecords[id].values()].flatMap(records => [...records])).size, reviewReasons: [...reviewRecords[id]].map(([message, records]) => ({ message, visits: records.size })), method: id === 'active-caregivers' ? 'scheduled-caregivers-exclude-dnr-v1' : 'scheduled-visits-v1' }])) };
+  return { payloadVersion: 4, cadence: 'weekly', start, end, method: SCHEDULING_METHOD, includedVisits, hourVisits, excludedCaregiverCount: excludedCaregivers.size, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], reviewVisitCount: new Set([...reviewRecords[id].values()].flatMap(records => [...records])).size, reviewReasons: [...reviewRecords[id]].map(([message, records]) => ({ message, visits: records.size })), method: ['billable', 'payroll'].includes(id) ? SCHEDULING_METHOD : id === 'active-caregivers' ? 'scheduled-caregivers-exclude-dnr-v1' : 'scheduled-visits-v1' }])) };
 }
 export function sourceOfHirePrefill(rows, touched, calculated, saved = false) {
   if (!calculated || calculated.blocked || touched || saved || rows.some(r => normalizeSourceName(r.name) !== '' || String(r.count ?? '') !== '')) return null;
@@ -494,7 +522,7 @@ export function demoCaregivers() {
     const hired = addDays(shiftMonth(today(), i), 1 + n);
     const tenure = [null, 20, 45, 70, 110, 190, 390, null][n % 8];
     const term = tenure == null ? null : addDays(hired, tenure);
-    rows.push({ id: `sample-${i}-${n}`, hireDate: hired, interviewDate: addDays(hired, -(4 + n % 10)), startDate: addDays(hired, 2), terminationDate: term && term <= today() ? term : null, status: { active: n % 3 !== 0, label: n % 3 === 0 ? 'Inactive' : 'Active' }, referredBy: n === 15 ? null : { type: 'Recruitment channel', name: ['Indeed', 'Employee referral', 'SC Works', 'Hiring event'][n % 4] } });
+    rows.push({ id: `sample-${i}-${n}`, hireDate: hired, classCodes: n === 14 ? ['DNR'] : [], interviewDate: addDays(hired, -(4 + n % 10)), startDate: addDays(hired, 2), terminationDate: term && term <= today() ? term : null, status: { active: n % 3 !== 0, label: n % 3 === 0 ? 'Inactive' : 'Active' }, referredBy: n === 15 ? null : { type: 'Recruitment channel', name: ['Indeed', 'Employee referral', 'SC Works', 'Hiring event'][n % 4] } });
   }
   return rows;
 }
