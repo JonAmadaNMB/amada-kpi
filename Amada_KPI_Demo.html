@@ -12,6 +12,8 @@ input,textarea,select{color:#f3f6ff;background:#101827;border:1px solid #526079;
 
 .overtime-calculator{margin-top:14px;padding:16px;border:1px solid #40516d;border-radius:12px;background:#101827}.overtime-inputs{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.overtime-calculator output{display:block;margin:14px 0 8px;color:var(--cyan);font-size:14px}.overtime-calculator .field-description:last-child{margin:10px 0 0}@media(min-width:600px){.overtime-inputs{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
+.overtime-estimate{border-bottom:1px solid #40516d;padding-bottom:14px;margin-bottom:14px;font-size:12px;line-height:1.7;color:#cdd7e9}.overtime-estimate>strong{color:var(--cyan)}.overtime-estimate p{margin:8px 0}.overtime-estimate p:last-child{font-size:11px;color:#a8b6cf}
+
 .retention-panel{border:1px solid #445377;border-radius:12px;background:linear-gradient(115deg,#a481ff13,#00d4ff08);padding:16px;margin:0 0 24px}.retention-panel-title{display:flex;align-items:center;flex-wrap:wrap;gap:9px;color:#c6b4ff}.retention-panel-title>strong{font-size:12px;font-weight:600}.retention-panel-title>.icon{width:16px;height:16px}.retention-panel-title>.text-button{margin-left:auto;font-size:10px}.retention-panel>p{font-size:11px;line-height:1.8;color:#b1bfd8;margin-top:8px}#retention-status,#marketing-status{border-top:1px solid #364766;margin-top:12px;padding-top:11px;font-size:10px;line-height:1.8;color:#c6d4ef}.retention-info{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;font-size:10px;color:#9cb5d7}.retention-info:empty{display:none}.retention-info strong{display:block;color:#96e4ff;font-size:10px;font-weight:500}.retention-info small{display:block;color:#b1bfd8;font-size:9px;margin-top:3px}.retention-info .text-button{font-size:10px;min-height:34px}.retention-warning{color:#ffd08b;line-height:1.7}.integration-panel{padding:20px;display:flex;gap:14px;align-items:flex-start;margin-bottom:22px}.integration-panel>.icon{color:#00d4ff;margin-top:3px}.integration-panel h3{font-size:14px}.integration-panel p{color:#afbed8;font-size:11px;line-height:1.8;margin-top:8px}.integration-panel code{color:#d3c5ff;font-size:10px}.integration-panel .badge{margin-left:auto}
 /* Exact-date hiring sources: readable labels, vivid bars, every channel visible. */
 .hiring-source-list{max-height:320px;overflow-y:auto;padding:4px 8px 4px 0;scrollbar-color:#65799c #101827}
@@ -105,7 +107,9 @@ const TIME_TO_HIRE_METHOD = 'interview-to-start-started-exclude-dnr-v2';
 const SCHEDULING_IDS = ['billable', 'payroll', 'census', 'active-caregivers'];
 const TERMINATION_METHOD = 'weekly-formal-termination-date-v1';
 const TERMINATION_DESCRIPTION = 'Unique AxisCare caregivers whose formal termination date falls in this Sunday–Saturday week. Includes DNR caregivers with an actual termination date. Inactive or DNR status alone is not a termination. Saved values and manual edits are preserved.';
-const OVERTIME_DESCRIPTION = 'Unbillable overtime hours = payroll overtime hours minus billable overtime hours for the same reporting week, with a minimum of zero. The documented AxisCare API does not expose these overtime totals; enter verified report totals in the calculator or enter this KPI manually.';
+const PREVIOUS_OVERTIME_DESCRIPTION = 'Unbillable overtime hours = payroll overtime hours minus billable overtime hours for the same reporting week, with a minimum of zero. The documented AxisCare API does not expose these overtime totals; enter verified report totals in the calculator or enter this KPI manually.';
+const OVERTIME_DESCRIPTION = 'Scheduled estimate: payroll overtime is payable hours above 40 per caregiver; billable overtime is billable hours above 40 for each caregiver–client pair in this Sunday–Saturday week. Full shifts belong to their start week. Unbillable overtime is payroll overtime minus billable overtime, minimum zero. Review against final reports, or enter verified totals manually.';
+const OVERTIME_METHOD = 'scheduled-caregiver-client-overtime-40-v1';
 const MARKETING_IDS = ['marketing-interactions', 'marketing-new-leads', 'marketing-assessments', 'marketing-agreements'];
 function welcomeHomeSettings() { return { communityIds: [], interactionTypeIds: [], assessmentTypeIds: [], saleDateColumn: '' }; }
 const normalizeExportColumn = value => String(value).trim().replace(/^\ufeff/, '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[\s-]+/g, '_');
@@ -169,7 +173,7 @@ function upgradeConfig(input) {
   if (['Scheduled visit hours eligible for billing, including open visits. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.', 'Full scheduled hours for eligible visits starting in this Sunday–Saturday week, including open billable visits and hours after Saturday midnight. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.'].includes(billable?.description)) billable.description = BILLABLE_DESCRIPTION;
   const terminations = config.metrics.find(m => m.id === 'terminations'), overtime = config.metrics.find(m => m.id === 'overtime');
   if (terminations && !terminations.description) terminations.description = TERMINATION_DESCRIPTION;
-  if (overtime && !overtime.description) overtime.description = OVERTIME_DESCRIPTION;
+  if (overtime && (!overtime.description || overtime.description === PREVIOUS_OVERTIME_DESCRIPTION)) overtime.description = OVERTIME_DESCRIPTION;
   config.version = Math.max(6, config.version || 1);
   return config;
 }
@@ -368,9 +372,12 @@ function calculateUnbillableOvertime(payrollHours, billableHours) {
   if ([payrollHours, billableHours].some(value => typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 10000000)) throw Error('Overtime totals must be nonnegative hours within the allowed range.');
   return Math.max(0, Math.round((payrollHours - billableHours) * 100) / 100);
 }
-function overtimeSources(values, inputs, calculatedAt = new Date().toISOString()) {
+function overtimeSources(values, inputs, calculatedAt = new Date().toISOString(), defaults, basis = 'entered-report-totals') {
   if (!values.overtime) return {};
   const matches = inputs && values.overtime.value === calculateUnbillableOvertime(inputs.payrollHours, inputs.billableHours);
+  const estimate = defaults?.overtimeEstimate;
+  if (matches && basis === 'scheduled-estimate' && defaults?.configured && estimate?.method === OVERTIME_METHOD && !estimate.blocked && inputs.payrollHours === estimate.payroll?.value && inputs.billableHours === estimate.billable?.value && values.overtime.value === estimate.value) return { overtime: { source: defaults.source === 'AxisCare' ? 'AxisCare schedule estimate' : 'Sample schedule estimate', calculatedAt: defaults.calculatedAt, method: OVERTIME_METHOD } };
+  if (basis === 'scheduled-estimate') return { overtime: { source: 'Manual entry', calculatedAt, method: 'manual-overtime-v1' } };
   return { overtime: { source: matches ? 'Entered overtime report totals' : 'Manual entry', calculatedAt, method: matches ? 'payroll-minus-billable-overtime-v1' : 'manual-overtime-v1' } };
 }
 function normalizeSourceName(name) { return typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : ''; }
@@ -552,6 +559,9 @@ function calculateSchedulingDefaults(visits, schedules, start, { scheduleError =
     if (detailMap.has(row.id) && JSON.stringify(detailMap.get(row.id)) !== JSON.stringify(row)) conflictingDetails.add(row.id);
     detailMap.set(row.id, row);
   }
+  const payrollByCaregiver = new Map(), billableByPair = new Map();
+  const overtimeReasons = { payroll: new Set(), billable: new Set() };
+  const overtimeIssue = (fields, message) => fields.forEach(field => overtimeReasons[field].add(message));
   const reasons = Object.fromEntries(SCHEDULING_IDS.map(id => [id, new Set()]));
   const reviewRecords = Object.fromEntries(SCHEDULING_IDS.map(id => [id, new Map()]));
   const issue = (ids, message, recordId) => ids.forEach(id => {
@@ -567,12 +577,12 @@ function calculateSchedulingDefaults(visits, schedules, start, { scheduleError =
   }
   for (const [index, v] of visits.entries()) {
     const id = String(v.id ?? ''), signature = JSON.stringify(v);
-    if (!id) { issue(SCHEDULING_IDS, 'A visit is missing its identifier.', 'missing-' + index); continue; }
-    if (seen.has(id)) { if (seen.get(id) !== signature) issue(SCHEDULING_IDS, 'Duplicate visits have conflicting schedule data.', id); continue; }
+    if (!id) { issue(SCHEDULING_IDS, 'A visit is missing its identifier.', 'missing-' + index); overtimeIssue(['payroll', 'billable'], 'A visit is missing its identifier; unique scheduled overtime cannot be verified.'); continue; }
+    if (seen.has(id)) { if (seen.get(id) !== signature) { issue(SCHEDULING_IDS, 'Duplicate visits have conflicting schedule data.', id); overtimeIssue(['payroll', 'billable'], 'Duplicate visits have conflicting schedule data.'); } continue; }
     seen.set(id, signature);
     if (v.removed === true) continue;
     const a = scheduledInstant(v.scheduledStartDate), b = scheduledInstant(v.scheduledEndDate);
-    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) { issue(SCHEDULING_IDS, 'Some visits need valid scheduled start and end times.', id); continue; }
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) { issue(SCHEDULING_IDS, 'Some visits need valid scheduled start and end times.', id); overtimeIssue(['payroll', 'billable'], 'Some visits need valid scheduled start and end times.'); continue; }
     const overlap = Math.min(b, until) - Math.max(a, from);
     if (overlap <= 0) continue;
     includedVisits++;
@@ -588,7 +598,9 @@ function calculateSchedulingDefaults(visits, schedules, start, { scheduleError =
     // or requires billing/payroll metadata for this week's hour totals.
     if (a < from || a >= until) continue;
     hourVisits++;
-    if (v.caregiverId === undefined) issue(['payroll'], 'Some visits have unknown caregiver assignments.', id);
+    if (v.caregiverId === undefined) { issue(['payroll'], 'Some visits have unknown caregiver assignments.', id); overtimeIssue(['payroll', 'billable'], 'Some starting visits have unknown caregiver assignments.'); }
+    if (v.caregiverId != null && v.clientId == null) overtimeIssue(['billable'], 'Some assigned starting visits have no client identifier; caregiver–client overtime cannot be verified.');
+    const hourIssue = (field, message) => { issue([field], message, id); if (v.caregiverId !== null) overtimeIssue([field], message); };
     const scheduleId = visitScheduleId(id), standalone = scheduleId === '0';
     const parent = scheduleId != null && !standalone ? scheduleMap.get(scheduleId) : null;
     const detail = detailMap.get(id);
@@ -597,7 +609,7 @@ function calculateSchedulingDefaults(visits, schedules, start, { scheduleError =
       if (field === 'payroll' && v.caregiverId == null) continue;
       const fromList = typeof v[flag] === 'boolean', fromDetail = typeof detail?.[flag] === 'boolean';
       if (conflictingDetails.has(id) || fromList && fromDetail && v[flag] !== detail[flag]) {
-        issue([field], 'Visit-level billing/payroll settings changed or conflict. Refresh and review the affected hours.', id); continue;
+        hourIssue(field, 'Visit-level billing/payroll settings changed or conflict. Refresh and review the affected hours.'); continue;
       }
       // Explicit visit flags override parent settings. A reference of zero has
       // no usable parent: only an actual boolean on this visit is sufficient.
@@ -608,17 +620,26 @@ function calculateSchedulingDefaults(visits, schedules, start, { scheduleError =
         if (standalone) message = 'Standalone visits (zero schedule reference) do not expose an explicit ' + (field === 'billable' ? 'do-not-bill' : 'do-not-pay') + ' flag in the AxisCare read response. Their ' + (field === 'billable' ? 'billable' : 'payroll') + ' hours require verified manual totals or additional data from AxisCare.' + (visitSettingsErrors[id] ? ' ' + visitSettingsErrors[id] : '');
         else if (scheduleId == null) message = 'Some starting visits do not have a readable schedule reference, so their billing/payroll settings cannot be matched.';
         else message = scheduleError || (conflictingSchedules.has(scheduleId) ? 'A referenced schedule has conflicting ' + (field === 'billable' ? 'billing' : 'payroll') + ' settings.' : parent ? 'Some schedules do not expose a ' + (field === 'billable' ? 'do-not-bill' : 'do-not-pay') + ' setting.' : (field === 'billable' ? 'Billing' : 'Payroll') + ' settings could not be retrieved for every referenced schedule. Some historical or inactive-client schedules may be unavailable.');
-        issue([field], message, id); continue;
+        hourIssue(field, message); continue;
       }
       if (standalone) standaloneEligibility[field === 'billable' ? 'billingFlagsAvailable' : 'payrollFlagsAvailable']++;
       if (setting) continue;
       const hourly = v.type === 'Hourly' && (direct || !parent?.type || parent.type === 'Hourly');
-      if (!hourly) { issue([field], 'Non-hourly or unrecognized visit types need manual review before they can be expressed as ' + (field === 'billable' ? 'billable' : 'payroll') + ' hours.', id); continue; }
-      if (field === 'billable') billable += (b - a) / 3600000; else payroll += (b - a) / 3600000;
+      if (!hourly) { hourIssue(field, 'Non-hourly or unrecognized visit types need manual review before they can be expressed as ' + (field === 'billable' ? 'billable' : 'payroll') + ' hours.'); continue; }
+      const hours = (b - a) / 3600000;
+      if (field === 'billable') {
+        billable += hours;
+        if (v.caregiverId != null && v.clientId != null) { const pair = JSON.stringify([String(v.caregiverId), String(v.clientId)]); billableByPair.set(pair, (billableByPair.get(pair) || 0) + hours); }
+      } else { payroll += hours; const caregiver = String(v.caregiverId); payrollByCaregiver.set(caregiver, (payrollByCaregiver.get(caregiver) || 0) + hours); }
     }
   }
+  const overtimeTotal = groups => Math.round([...groups.values()].reduce((sum, hours) => sum + Math.max(0, hours - 40), 0) * 100) / 100;
+  const component = field => ({ value: overtimeTotal(field === 'payroll' ? payrollByCaregiver : billableByPair), blocked: overtimeReasons[field].size > 0, reasons: [...overtimeReasons[field]] });
+  const overtimeEstimate = { method: OVERTIME_METHOD, basis: 'scheduled-shift-start-week', thresholdHours: 40, payroll: component('payroll'), billable: component('billable') };
+  overtimeEstimate.blocked = overtimeEstimate.payroll.blocked || overtimeEstimate.billable.blocked;
+  overtimeEstimate.value = overtimeEstimate.blocked ? null : calculateUnbillableOvertime(overtimeEstimate.payroll.value, overtimeEstimate.billable.value);
   const values = { billable: Math.round(billable * 100) / 100, payroll: Math.round(payroll * 100) / 100, census: clients.size, 'active-caregivers': caregivers.size };
-  return { payloadVersion: 5, cadence: 'weekly', start, end, method: SCHEDULING_METHOD, includedVisits, hourVisits, standaloneEligibility, excludedCaregiverCount: excludedCaregivers.size, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], reviewVisitCount: new Set([...reviewRecords[id].values()].flatMap(records => [...records])).size, reviewReasons: [...reviewRecords[id]].map(([message, records]) => ({ message, visits: records.size })), method: ['billable', 'payroll'].includes(id) ? SCHEDULING_METHOD : id === 'active-caregivers' ? 'scheduled-caregivers-exclude-dnr-v1' : 'scheduled-visits-v1' }])) };
+  return { payloadVersion: 6, overtimeEstimate, cadence: 'weekly', start, end, method: SCHEDULING_METHOD, includedVisits, hourVisits, standaloneEligibility, excludedCaregiverCount: excludedCaregivers.size, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], reviewVisitCount: new Set([...reviewRecords[id].values()].flatMap(records => [...records])).size, reviewReasons: [...reviewRecords[id]].map(([message, records]) => ({ message, visits: records.size })), method: ['billable', 'payroll'].includes(id) ? SCHEDULING_METHOD : id === 'active-caregivers' ? 'scheduled-caregivers-exclude-dnr-v1' : 'scheduled-visits-v1' }])) };
 }
 function sourceOfHirePrefill(rows, touched, calculated, saved = false) {
   if (!calculated || calculated.blocked || touched || saved || rows.some(r => normalizeSourceName(r.name) !== '' || String(r.count ?? '') !== '')) return null;
@@ -792,6 +813,7 @@ function validateEntry(entry, config, now = today()) {
     if (entry.roleId !== 'scheduling' || entry.cadence !== 'weekly' || typeof inputs !== 'object' || Array.isArray(inputs) || Object.keys(inputs).length !== 2 || !('payrollHours' in inputs) || !('billableHours' in inputs)) throw Error('Invalid overtime inputs. Use payroll and billable overtime hours on a weekly Scheduler report.');
     calculateUnbillableOvertime(inputs.payrollHours, inputs.billableHours);
   }
+  if (entry.overtimeBasis != null && (!entry.overtimeInputs || !['entered-report-totals', 'scheduled-estimate'].includes(entry.overtimeBasis))) throw Error('Invalid overtime basis. Use report totals or a scheduled estimate with both overtime inputs.');
   const metrics = config.metrics.filter(m => m.roleId === entry.roleId && m.cadence === entry.cadence);
   for (const [id, cell] of Object.entries(entry.values)) {
     const m = metrics.find(m => m.id === id);
@@ -863,7 +885,7 @@ function buildDemo() {
   return { schemaVersion: 1, config, entries, configRevision: null };
 }
 
-return { TZ, today, iso, date, addDays, monthStart, shiftMonth, monthEnd, weekStart, firstMonday, periodEnd, dueDate, shortDate, longDate, monthLabel, latestDue, presetRange, periods, ROLES, RETENTION_IDS, MAX_SOURCE_CHANNELS, MAX_SOURCE_NAME_LENGTH, hiringFieldIds, timeToHireId, TIME_TO_HIRE_METHOD, SCHEDULING_IDS, TERMINATION_METHOD, MARKETING_IDS, welcomeHomeSettings, normalizeExportColumn, validateWelcomeHomeSettings, marketingMetrics, SCHEDULING_METHOD, timeToHireMetric, activeCaregiversMetric, weeklyHiringMetrics, monthlyRetentionMetric, upgradeConfig, defaultConfig, entryKey, numeric, resolvedGoal, status, format, goalLabel, summary, validCalendarDate, retentionMilestone, calculateMonthlyRetention, retentionPrefill, calculateWeeklyTerminations, terminationSources, calculateUnbillableOvertime, overtimeSources, normalizeSourceName, referralSourceLabel, calculateHiring, calculateMonthlyHiring, calculateWeeklyHiringDefaults, calculateRecruitingDefaults, calculateTimeToHire, zonedMidnight, visitScheduleId, scheduledInstant, requiredScheduleIds, requiredStandaloneVisits, requiredCaregiverIds, scheduleComparison, calculateSchedulingDefaults, sourceOfHirePrefill, sourceListsMatch, retentionSources, schedulingSources, welcomeHomeTimestamp, calculateMarketingDefaults, marketingSources, demoMarketingDefaults, demoCaregivers, demoSchedulingDefaults, validateConfig, validateEntry, buildDemo };
+return { TZ, today, iso, date, addDays, monthStart, shiftMonth, monthEnd, weekStart, firstMonday, periodEnd, dueDate, shortDate, longDate, monthLabel, latestDue, presetRange, periods, ROLES, RETENTION_IDS, MAX_SOURCE_CHANNELS, MAX_SOURCE_NAME_LENGTH, hiringFieldIds, timeToHireId, TIME_TO_HIRE_METHOD, SCHEDULING_IDS, TERMINATION_METHOD, OVERTIME_METHOD, MARKETING_IDS, welcomeHomeSettings, normalizeExportColumn, validateWelcomeHomeSettings, marketingMetrics, SCHEDULING_METHOD, timeToHireMetric, activeCaregiversMetric, weeklyHiringMetrics, monthlyRetentionMetric, upgradeConfig, defaultConfig, entryKey, numeric, resolvedGoal, status, format, goalLabel, summary, validCalendarDate, retentionMilestone, calculateMonthlyRetention, retentionPrefill, calculateWeeklyTerminations, terminationSources, calculateUnbillableOvertime, overtimeSources, normalizeSourceName, referralSourceLabel, calculateHiring, calculateMonthlyHiring, calculateWeeklyHiringDefaults, calculateRecruitingDefaults, calculateTimeToHire, zonedMidnight, visitScheduleId, scheduledInstant, requiredScheduleIds, requiredStandaloneVisits, requiredCaregiverIds, scheduleComparison, calculateSchedulingDefaults, sourceOfHirePrefill, sourceListsMatch, retentionSources, schedulingSources, welcomeHomeTimestamp, calculateMarketingDefaults, marketingSources, demoMarketingDefaults, demoCaregivers, demoSchedulingDefaults, validateConfig, validateEntry, buildDemo };
 })();
 const BRAND_LOGO = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MDAiIGhlaWdodD0iMTUwIiB2aWV3Qm94PSIwIDAgNjAwIDE1MCI+PHRleHQgeD0iMCIgeT0iOTIiIGZpbGw9IiNmZmYiIGZvbnQtZmFtaWx5PSJHZW9yZ2lhLHNlcmlmIiBmb250LXNpemU9Ijk1IiBsZXR0ZXItc3BhY2luZz0iMTMiPkFNQURBPC90ZXh0Pjx0ZXh0IHg9IjUiIHk9IjEzMyIgZmlsbD0iI2ZmNWJhOSIgZm9udC1mYW1pbHk9IkFyaWFsLHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMjQiIGxldHRlci1zcGFjaW5nPSIxNyI+U0VOSU9SIENBUkU8L3RleHQ+PC9zdmc+Cg==";
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -897,7 +919,7 @@ const DEMO_KEY = 'amada-care-demo-v1';
 const retentionCache = new Map();
 const schedulingCache = new Map();
 const terminationCache = new Map();
-let terminationRequest = 0;
+let terminationRequest = 0, schedulingRequest = 0, overtimeBasis = 'entered-report-totals';
 const marketingCache = new Map();
 let welcomeHomeOptions = null;
 let entryEpoch = 0, retentionTouched = new Set();
@@ -971,7 +993,14 @@ function metricCard(m, role, index = 0) {
   const s = D.summary(m, state.data.entries, state.range);
   const label = (isRetentionMetric(m) || isTimeToHireMetric(m)) && s.value == null && s.reported > 0 ? 'No eligible caregivers' : s.state === 'behind' && s.goal.max != null && (s.value > s.goal.max || (s.goal.strict && s.value === s.goal.max)) ? 'Limit exceeded' : statusLabels[s.state];
   const context = m.rollup === 'year' ? 'Year to date' : m.rollup === 'quarter' ? 'Quarter to date' : m.aggregation === 'latest' ? 'Latest snapshot' : m.kind === 'ratio' ? 'Weighted average' : m.aggregation === 'average' ? 'Period average' : 'Reported total';
-  return `<button class="metric-card reveal" style="--role:${role.color};--delay:${Math.min(index, 8) * 35}ms" data-action="metric" data-value="${m.id}"><div class="metric-top"><span>${esc(m.name)}</span><span class="cadence">${m.cadence === 'weekly' ? 'WEEKLY' : 'MONTHLY'}</span></div><div class="metric-number">${D.format(s.value, m.unit)}<small>${m.unit === 'hours' ? 'hrs' : m.unit === 'days' ? 'days' : m.unit === 'contacts/day' ? '/ day' : ''}</small></div><div class="metric-context">${context}${m.rollup ? ` · through ${D.shortDate(state.range.end)}` : ''}</div>${weeklyAverageCaption(m, s)}${miniChart(s.points, role.color, m.id, m.unit === 'count' && m.aggregation === 'sum')}${m.id === 'active-caregivers' ? '<span class="goal-spark-legend">Dashed line: goal for each week</span>' : ''}<div class="metric-bottom"><span class="status ${s.state}"><i></i>${label}</span><span class="goal-caption">${s.variableGoals && !['sum', 'latest'].includes(m.aggregation) ? 'Goals varied' : 'Goal ' + D.goalLabel(s.goal, m.unit)}</span></div><div class="coverage">${s.reported}/${s.expected} ${m.cadence === 'weekly' ? 'weeks' : 'months'} reported ${icon('arrow')}</div></button>`;
+  return `<button class="metric-card reveal" style="--role:${role.color};--delay:${Math.min(index, 8) * 35}ms" data-action="metric" data-value="${m.id}"><div class="metric-top"><span>${esc(m.name)}</span><span class="cadence">${m.cadence === 'weekly' ? 'WEEKLY' : 'MONTHLY'}</span></div><div class="metric-number">${D.format(s.value, m.unit)}<small>${m.unit === 'hours' ? 'hrs' : m.unit === 'days' ? 'days' : m.unit === 'contacts/day' ? '/ day' : ''}</small></div><div class="metric-context">${context}${m.rollup ? ` · through ${D.shortDate(state.range.end)}` : ''}</div>${weeklyAverageCaption(m, s)}${overtimeEstimateCaption(m, s)}${miniChart(s.points, role.color, m.id, m.unit === 'count' && m.aggregation === 'sum')}${m.id === 'active-caregivers' ? '<span class="goal-spark-legend">Dashed line: goal for each week</span>' : ''}<div class="metric-bottom"><span class="status ${s.state}"><i></i>${label}</span><span class="goal-caption">${s.variableGoals && !['sum', 'latest'].includes(m.aggregation) ? 'Goals varied' : 'Goal ' + D.goalLabel(s.goal, m.unit)}</span></div><div class="coverage">${s.reported}/${s.expected} ${m.cadence === 'weekly' ? 'weeks' : 'months'} reported ${icon('arrow')}</div></button>`;
+}
+function isScheduledOvertime(m, point) {
+  return m.id === 'overtime' && m.roleId === 'scheduling' && point.value != null && state.data.entries[D.entryKey(m.roleId, m.cadence, point.start)]?.retentionSources?.overtime?.method === D.OVERTIME_METHOD;
+}
+function overtimeEstimateCaption(m, summary) {
+  const weeks = summary.points.filter(point => isScheduledOvertime(m, point)).length;
+  return weeks ? `<span class="weekly-average estimate-caption">Includes scheduled estimates · ${weeks} ${weeks === 1 ? 'week' : 'weeks'}</span>` : '';
 }
 function weeklyAverageCaption(m, summary) {
   if (m.cadence !== 'weekly' || summary.weeklyAverage == null) return '';
@@ -1049,7 +1078,7 @@ function dashboard() {
 }
 function metricModal(id) {
   const m = state.data.config.metrics.find(m => m.id === id), role = state.data.config.roles.find(r => r.id === m.roleId), s = D.summary(m, state.data.entries, state.range);
-  const body = `<p class="eyebrow" style="color:${role.color}">${esc(role.name)} · ${m.cadence}</p><h2 id="modal-title">${esc(m.name)}</h2><p class="muted">${esc(m.description || 'Actuals and goals for each completed reporting period.')}</p><div class="modal-total"><strong>${D.format(s.value, m.unit)}</strong><span>${D.goalLabel(s.goal, m.unit)} ${m.rollup === 'year' ? 'annual goal' : m.rollup === 'quarter' ? 'quarterly goal' : 'goal for reported periods'}</span></div><p class="chart-caption">${D.longDate(s.effective.start)} – ${D.longDate(s.effective.end)} · ${s.reported}/${s.expected} periods reported</p>${weeklyAverageCaption(m, s)}<div class="table-wrap"><table><thead><tr><th>Period ending</th><th>Actual</th><th>Goal</th><th>Status</th></tr></thead><tbody>${s.points.map(p => `<tr><td>${D.longDate(p.end)}</td><td>${D.format(p.value, m.unit)}${p.cell && m.kind === 'ratio' ? `<small class="cell-meta">${p.cell.numerator} / ${p.cell.denominator}</small>` : ''}${p.cell?.sources ? `<small class="cell-meta">${p.cell.sources.map(row => `${esc(row.name)}: ${row.count}`).join('<br>')}</small>` : ''}</td><td>${D.goalLabel(p.goal, m.unit)}</td><td><span class="status ${D.status(p.value, p.goal)}">${statusLabels[D.status(p.value, p.goal)]}</span></td></tr>`).join('') || '<tr><td colspan="4">No completed periods in this range.</td></tr>'}</tbody></table></div>${s.variableGoals ? '<p class="chart-caption">Goals changed during this range. Period targets are preserved above. Non-additive results have no combined goal status.</p>' : ''}<button class="button primary" data-action="role-entry" data-value="${m.roleId}" data-cadence="${m.cadence}">Enter ${esc(role.short)} KPIs ${icon('arrow')}</button>`;
+  const body = `<p class="eyebrow" style="color:${role.color}">${esc(role.name)} · ${m.cadence}</p><h2 id="modal-title">${esc(m.name)}</h2><p class="muted">${esc(m.description || 'Actuals and goals for each completed reporting period.')}</p><div class="modal-total"><strong>${D.format(s.value, m.unit)}</strong><span>${D.goalLabel(s.goal, m.unit)} ${m.rollup === 'year' ? 'annual goal' : m.rollup === 'quarter' ? 'quarterly goal' : 'goal for reported periods'}</span></div><p class="chart-caption">${D.longDate(s.effective.start)} – ${D.longDate(s.effective.end)} · ${s.reported}/${s.expected} periods reported</p>${weeklyAverageCaption(m, s)}${overtimeEstimateCaption(m, s)}<div class="table-wrap"><table><thead><tr><th>Period ending</th><th>Actual</th><th>Goal</th><th>Status</th></tr></thead><tbody>${s.points.map(p => `<tr><td>${D.longDate(p.end)}</td><td>${D.format(p.value, m.unit)}${isScheduledOvertime(m, p) ? '<small class="cell-meta">Scheduled estimate</small>' : ''}${p.cell && m.kind === 'ratio' ? `<small class="cell-meta">${p.cell.numerator} / ${p.cell.denominator}</small>` : ''}${p.cell?.sources ? `<small class="cell-meta">${p.cell.sources.map(row => `${esc(row.name)}: ${row.count}`).join('<br>')}</small>` : ''}</td><td>${D.goalLabel(p.goal, m.unit)}</td><td><span class="status ${D.status(p.value, p.goal)}">${statusLabels[D.status(p.value, p.goal)]}</span></td></tr>`).join('') || '<tr><td colspan="4">No completed periods in this range.</td></tr>'}</tbody></table></div>${s.variableGoals ? '<p class="chart-caption">Goals changed during this range. Period targets are preserved above. Non-additive results have no combined goal status.</p>' : ''}<button class="button primary" data-action="role-entry" data-value="${m.roleId}" data-cadence="${m.cadence}">Enter ${esc(role.short)} KPIs ${icon('arrow')}</button>`;
   openModal(body);
 }
 let modalReturn;
@@ -1093,7 +1122,27 @@ async function loadTerminationDefaults({ refresh = false } = {}) {
   finally { if (matches() && button?.isConnected) button.disabled = false; }
 }
 function overtimeCalculator(existing) {
-  return `<div class="overtime-calculator"><p class="field-description">Enter verified overtime hours from your AxisCare reports for this week. Automatic overtime totals are unavailable in the documented API. These inputs are overtime hours, not total scheduled hours.</p><div class="overtime-inputs"><label for="payroll-overtime">Payroll overtime hours<input id="payroll-overtime" name="overtime__payrollHours" type="number" inputmode="decimal" min="0" max="10000000" step="any" placeholder="—" value="${existing?.overtimeInputs?.payrollHours ?? ''}"/></label><label for="billable-overtime">Billable overtime hours<input id="billable-overtime" name="overtime__billableHours" type="number" inputmode="decimal" min="0" max="10000000" step="any" placeholder="—" value="${existing?.overtimeInputs?.billableHours ?? ''}"/></label></div><output id="overtime-preview" aria-live="polite"></output><button type="button" class="text-button" data-action="use-overtime" id="use-overtime">Use calculated overtime</button><p class="field-description">Payroll overtime − billable overtime, minimum 0. Applying replaces the KPI value above; both source totals are saved with this report.</p></div>`;
+  return `<div class="overtime-calculator"><p class="field-description">Use the scheduled estimate below, or enter verified overtime hours from your AxisCare reports for this week. The public API does not expose final overtime report totals. These inputs are overtime hours, not total scheduled hours.</p><div id="overtime-estimate-status" class="overtime-estimate" role="status" aria-live="polite">Loading scheduled overtime estimate…</div><div class="overtime-inputs"><label for="payroll-overtime">Payroll overtime hours<input id="payroll-overtime" name="overtime__payrollHours" type="number" inputmode="decimal" min="0" max="10000000" step="any" placeholder="—" value="${existing?.overtimeInputs?.payrollHours ?? ''}"/></label><label for="billable-overtime">Billable overtime hours<input id="billable-overtime" name="overtime__billableHours" type="number" inputmode="decimal" min="0" max="10000000" step="any" placeholder="—" value="${existing?.overtimeInputs?.billableHours ?? ''}"/></label></div><output id="overtime-preview" aria-live="polite"></output><button type="button" class="text-button" data-action="use-overtime" id="use-overtime">Use calculated overtime</button><p class="field-description">Payroll overtime − billable overtime, minimum 0. Applying replaces the KPI value above; both component totals are saved with this report. Saved values and manual edits are preserved when refreshing.</p></div>`;
+}
+function overtimeEstimateStatus(defaults) {
+  const target = $('#overtime-estimate-status'), estimate = defaults?.overtimeEstimate;
+  if (!target) return;
+  if (!estimate || estimate.method !== D.OVERTIME_METHOD) { target.textContent = 'A scheduled overtime estimate is unavailable. Refresh after deploying the updated backend, or enter verified report totals.'; return; }
+  const component = field => estimate[field]?.blocked ? 'Needs review: ' + esc(estimate[field].reasons.join(' ')) : D.format(estimate[field]?.value, 'hours') + ' hrs';
+  target.innerHTML = `<strong>${defaults.source === 'AxisCare' ? 'AxisCare' : 'Sample'} scheduled estimate</strong><p>Payroll overtime: ${component('payroll')}<br>Billable overtime: ${component('billable')}</p>${estimate.blocked ? '<p class="retention-warning">A complete unbillable overtime estimate is unavailable. Existing values are preserved.</p>' : `<p>Unbillable overtime: <strong>${D.format(estimate.value, 'hours')} hrs</strong></p><button type="button" class="text-button" data-action="use-scheduled-overtime">Use scheduled estimate</button>`}<p>Over 40 payable hours per caregiver; over 40 billable hours per caregiver–client pair. Full shifts belong to their start week. Uses full scheduled visit durations. Travel or other work outside the returned visits is not added; unpaid breaks and final payroll/billing adjustments are not applied. Compare with your final AxisCare reports.</p>`;
+}
+function applyOvertimeEstimate(defaults, explicit = false) {
+  const metric = state.data.config.metrics.find(m => m.id === 'overtime' && m.active && m.roleId === 'scheduling' && m.cadence === 'weekly'), estimate = defaults?.overtimeEstimate, form = $('#entry-form');
+  if (!metric || state.entryRole !== 'scheduling' || state.cadence !== 'weekly') return false;
+  overtimeEstimateStatus(defaults);
+  if (state.busy || !estimate || estimate.method !== D.OVERTIME_METHOD || estimate.blocked) return false;
+  const inputs = ['value', 'payrollHours', 'billableHours'].map(suffix => form?.elements?.namedItem('overtime__' + suffix));
+  if (!inputs.every(Boolean) || !explicit && (retentionTouched.has('overtime') || !inputs.every(input => input.value === ''))) return false;
+  overtimeBasis = 'scheduled-estimate';
+  [estimate.value, estimate.payroll.value, estimate.billable.value].forEach((value, index) => inputs[index].value = value);
+  if (explicit) retentionTouched.add('overtime');
+  updateOvertimePreview();
+  return true;
 }
 function readOvertimeInputs() {
   const form = $('#entry-form'), payroll = form?.elements?.namedItem('overtime__payrollHours'), billable = form?.elements?.namedItem('overtime__billableHours');
@@ -1290,28 +1339,30 @@ function schedulingStatus(defaults, metrics) {
 }
 async function loadSchedulingDefaults({ refresh = false } = {}) {
   if (state.tab !== 'entry' || state.entryRole !== 'scheduling' || state.cadence !== 'weekly') return;
-  const epoch = entryEpoch, start = state.entryStart, memo = `${state.demo ? 'demo' : 'live'}/${start}`;
-  const matches = () => state.tab === 'entry' && state.entryRole === 'scheduling' && state.cadence === 'weekly' && state.entryStart === start && entryEpoch === epoch;
+  const request = ++schedulingRequest, epoch = entryEpoch, start = state.entryStart, memo = `${state.demo ? 'demo' : 'live'}/${start}`;
+  const matches = () => request === schedulingRequest && state.tab === 'entry' && state.entryRole === 'scheduling' && state.cadence === 'weekly' && state.entryStart === start && entryEpoch === epoch;
   const button = $('#refresh-scheduling'); if (button) button.disabled = true;
   try {
     let defaults = !refresh ? schedulingCache.get(memo) : null;
     if (defaults && Date.now() - Date.parse(defaults.calculatedAt) >= 6 * 60 * 60 * 1000) defaults = null;
     if (!defaults) defaults = state.demo ? { ...D.demoSchedulingDefaults(start), configured: true, source: 'Sample records', calculatedAt: new Date().toISOString() } : await api(refresh ? 'scheduling' : 'scheduling?' + new URLSearchParams({ start }), refresh ? 'POST' : 'GET', refresh ? { start } : undefined);
     if (!matches()) return;
-    if (!defaults.configured) { $('#scheduling-status').textContent = defaults.message; return; }
+    if (!defaults.configured) { $('#scheduling-status').textContent = defaults.message; const overtime = $('#overtime-estimate-status'); if (overtime) overtime.textContent = defaults.message; return; }
     schedulingCache.set(memo, defaults);
     let filled = false;
     const metrics = state.data.config.metrics.filter(m => m.active && m.roleId === 'scheduling' && m.cadence === 'weekly' && D.SCHEDULING_IDS.includes(m.id) && m.kind === 'number');
     for (const m of metrics) if (applyCalculatedField(m, defaults.metrics[m.id], defaults)) filled = true;
+    if (applyOvertimeEstimate(defaults)) filled = true;
     updateDynamicGoals();
     if (filled) markDirty();
     $('#scheduling-status').innerHTML = schedulingStatus(defaults, metrics);
-  } catch (error) { if (matches()) $('#scheduling-status').textContent = error.message + ' Existing values are unchanged; manual entry remains available.'; }
+  } catch (error) { if (matches()) { const message = error.message + ' Existing values are unchanged; manual entry remains available.'; $('#scheduling-status').textContent = message; const overtime = $('#overtime-estimate-status'); if (overtime) overtime.textContent = message; } }
   finally { if (matches() && button?.isConnected) button.disabled = false; }
 }
 function entryView() {
   entryEpoch++; retentionTouched = new Set();
   const { config, entries } = state.data, role = config.roles.find(r => r.id === state.entryRole), key = D.entryKey(role.id, state.cadence, state.entryStart), existing = entries[key];
+  overtimeBasis = existing?.overtimeBasis || 'entered-report-totals';
   const fields = D.hiringFieldIds(state.cadence);
   sourceEntryState = { saved: existing?.values[fields.sources] != null, reportedEmpty: existing?.values[fields.sources]?.sources?.length === 0 };
   const metrics = config.metrics.filter(m => m.active && m.roleId === role.id && m.cadence === state.cadence);
@@ -1352,8 +1403,8 @@ function getEntryDraft() {
   const entry = { roleId: state.entryRole, cadence: state.cadence, start: state.entryStart, values, notes: form.elements.notes?.value ?? '' };
   if (state.entryRole === 'scheduling' && state.cadence === 'weekly') {
     const inputs = readOvertimeInputs();
-    if (inputs) entry.overtimeInputs = inputs;
-    else if (inputs === undefined && old?.overtimeInputs) entry.overtimeInputs = structuredClone(old.overtimeInputs);
+    if (inputs) { entry.overtimeInputs = inputs; entry.overtimeBasis = overtimeBasis; }
+    else if (inputs === undefined && old?.overtimeInputs) { entry.overtimeInputs = structuredClone(old.overtimeInputs); if (old.overtimeBasis) entry.overtimeBasis = old.overtimeBasis; }
   }
   return entry;
 }
@@ -1370,7 +1421,7 @@ async function saveEntry(form) {
       if ((current.entries[key]?.revision ?? null) !== (old?.revision ?? null)) throw Error('This demo report changed in another tab. Copy your draft, then refresh.');
       const goals = { ...(old?.goals ?? {}) };
       for (const m of current.config.metrics.filter(m => m.roleId === entry.roleId && m.cadence === entry.cadence)) if (!(m.id in goals)) goals[m.id] = structuredClone(m.goal);
-      saved = { ...entry, goals, updatedAt: new Date().toISOString(), revision: crypto.randomUUID(), retentionSources: entry.roleId === 'marketing' ? D.marketingSources(entry.values, marketingCache.get(marketingMemoKey())) : entry.roleId === 'scheduling' ? { ...D.schedulingSources(entry.values, schedulingCache.get('demo/' + entry.start)), ...D.terminationSources(entry.values, terminationCache.get('demo/' + entry.start)), ...D.overtimeSources(entry.values, entry.overtimeInputs) } : D.retentionSources(entry.values, retentionCache.get(recruitingMemoKey())) };
+      saved = { ...entry, goals, updatedAt: new Date().toISOString(), revision: crypto.randomUUID(), retentionSources: entry.roleId === 'marketing' ? D.marketingSources(entry.values, marketingCache.get(marketingMemoKey())) : entry.roleId === 'scheduling' ? { ...D.schedulingSources(entry.values, schedulingCache.get('demo/' + entry.start)), ...D.terminationSources(entry.values, terminationCache.get('demo/' + entry.start)), ...D.overtimeSources(entry.values, entry.overtimeInputs, undefined, schedulingCache.get('demo/' + entry.start), entry.overtimeBasis) } : D.retentionSources(entry.values, retentionCache.get(recruitingMemoKey())) };
       current.entries[key] = saved; demoWrite(current); state.data = current;
     } else saved = (await api('entry', 'PUT', { entry, revision: old?.revision ?? null, configRevision: state.data.configRevision })).entry;
     state.data.entries[key] = saved; state.dirty = false; entryView(); toast('Report saved. Your dashboard is up to date.');
@@ -1505,6 +1556,9 @@ document.addEventListener('click', async event => {
     if (action === 'refresh-marketing') await loadMarketingDefaults({ refresh: true });
     if (action === 'refresh-scheduling') await loadSchedulingDefaults({ refresh: true });
     if (action === 'refresh-terminations') await loadTerminationDefaults({ refresh: true });
+    if (action === 'use-scheduled-overtime') {
+      if (applyOvertimeEstimate(schedulingCache.get(`${state.demo ? 'demo' : 'live'}/${state.entryStart}`), true)) markDirty();
+    }
     if (action === 'use-overtime') {
       const inputs = readOvertimeInputs(), target = $('#entry-form')?.elements?.namedItem('overtime__value');
       if (inputs && target) { target.value = D.calculateUnbillableOvertime(inputs.payrollHours, inputs.billableHours); markDirty(); }
@@ -1582,7 +1636,7 @@ document.addEventListener('input', event => {
     calculatedFieldHint(m, isTimeToHireMetric(m) ? defaults?.timeToHire : defaults?.metrics?.[m.id], defaults);
     updateDynamicGoals();
   }
-  if (m?.id === 'overtime') updateOvertimePreview();
+  if (m?.id === 'overtime') { retentionTouched.add('overtime'); if (['overtime__payrollHours', 'overtime__billableHours'].includes(event.target.name)) overtimeBasis = 'entered-report-totals'; updateOvertimePreview(); }
   if (m?.kind === 'ratio') { const form = $('#entry-form'); const n = form.elements.namedItem(m.id + '__numerator').value, d = form.elements.namedItem(m.id + '__denominator').value; $('#result-' + m.id).textContent = n === '' || d === '' ? '—' : D.format(D.numeric(m, { numerator: Number(n), denominator: Number(d) }), m.unit); }
 });
 document.addEventListener('keydown', event => {

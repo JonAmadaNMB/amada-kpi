@@ -1,8 +1,8 @@
-import { addDays, calculateSchedulingDefaults, requiredScheduleIds, requiredCaregiverIds, scheduleComparison, periodEnd, today, validCalendarDate, weekStart, SCHEDULING_METHOD } from '../public/domain.js';
+import { addDays, calculateSchedulingDefaults, requiredScheduleIds, requiredCaregiverIds, scheduleComparison, periodEnd, today, validCalendarDate, weekStart, SCHEDULING_METHOD, OVERTIME_METHOD } from '../public/domain.js';
 import { AxisCareError, axisCareConfigured } from './axiscare.mjs';
 import { readStandaloneVisitSettings } from './axiscare-visit-settings.mjs';
 const VERSION = '2023-10-01'; // Visits and Schedules document this version separately from Caregivers.
-export const schedulingCacheKey = (env, start) => 'scheduling-defaults/v6/' + env.AXISCARE_SITE_NUMBER + '/' + VERSION + '/exclude-dnr/shift-start/' + start;
+export const schedulingCacheKey = (env, start) => 'scheduling-defaults/v7/' + env.AXISCARE_SITE_NUMBER + '/' + VERSION + '/exclude-dnr/shift-start/' + start;
 // Pagination query fields belong to AxisCare. Preserve their names, order and
 // opaque values; only populated record filters or changed dates alter our scope.
 const scopeFilters = new Set(['assigned', 'verified', 'clientids', 'caregiverids', 'scheduleids', 'visitids', 'classcodes', 'classlabels', 'clientadminids', 'clientadminusernames', 'clientclasscodes', 'clientclasslabels', 'caregiveradminids', 'caregiveradminusernames', 'caregiverclasscodes', 'caregiverclasslabels', 'regionids', 'regionnames', 'servicecode', 'servicedescription', 'servicedefinition', 'updatedsincedate', 'requestedsensitivefields', 'statuses', 'filter', 'filters']);
@@ -153,7 +153,7 @@ export async function getSchedulingDefaults({ store, env, start, refresh = false
   if (!axisCareConfigured(env)) return { configured: false, message: 'Connect AxisCare using the server-only site number and API token, with Visits Read and Schedules Read permission.' };
   const key = schedulingCacheKey(env, start), record = await store.getWithMetadata(key, { type: 'json' }), cached = record?.data;
   const age = Date.now() - Date.parse(cached?.calculatedAt);
-  if (!refresh && cached?.payloadVersion === 5 && cached.caregiverClassFilter?.code === 'DNR' && cached.start === start && cached.method === SCHEDULING_METHOD && age >= 0 && age < 6 * 60 * 60 * 1000) return { ...cached, cached: true };
+  if (!refresh && cached?.payloadVersion === 6 && cached.caregiverClassFilter?.code === 'DNR' && cached.overtimeEstimate?.method === OVERTIME_METHOD && cached.start === start && cached.method === SCHEDULING_METHOD && age >= 0 && age < 6 * 60 * 60 * 1000) return { ...cached, cached: true };
   const deadline = Date.now() + 40000;
   // One padding day captures overnight visits crossing either week boundary.
   const query = { startDate: addDays(start, -1), endDate: addDays(periodEnd(start, 'weekly'), 1) };

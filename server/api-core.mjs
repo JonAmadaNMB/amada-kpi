@@ -91,7 +91,7 @@ export function createHandler({ getStore, env = process.env, fetchImpl = fetch }
         if ((body.revision ?? null) !== (existing?.etag ?? null)) return json({ error: 'Someone updated this report. Your draft is still on screen. Copy it before reloading.' }, 409);
         const goals = { ...(existing?.data.goals ?? {}) };
         for (const m of config.metrics.filter(m => m.roleId === body.entry.roleId && m.cadence === body.entry.cadence)) if (!(m.id in goals)) goals[m.id] = structuredClone(m.goal);
-        let sources = {};
+        let sources = {}, schedulingDefaults;
         if (body.entry.roleId === 'recruiting' && axisCareConfigured(env)) {
           const cacheKey = body.entry.cadence === 'monthly' ? retentionCacheKey(env, body.entry.start.slice(0, 7)) : hiringCacheKey(env, body.entry.start, periodEnd(body.entry.start, 'weekly'), 'weekly');
           const cachedDefaults = await store.getWithMetadata(cacheKey, { type: 'json' });
@@ -99,17 +99,19 @@ export function createHandler({ getStore, env = process.env, fetchImpl = fetch }
         }
         if (body.entry.roleId === 'scheduling' && body.entry.cadence === 'weekly' && axisCareConfigured(env)) {
           const cachedDefaults = await store.getWithMetadata(schedulingCacheKey(env, body.entry.start), { type: 'json' });
-          sources = schedulingSources(body.entry.values, cachedDefaults?.data);
+          schedulingDefaults = cachedDefaults?.data;
+          sources = schedulingSources(body.entry.values, schedulingDefaults);
           const cachedTerminations = await store.getWithMetadata(terminationCacheKey(env, body.entry.start), { type: 'json' });
           sources = { ...sources, ...terminationSources(body.entry.values, cachedTerminations?.data) };
         }
-        if (body.entry.roleId === 'scheduling' && body.entry.cadence === 'weekly') sources = { ...sources, ...overtimeSources(body.entry.values, body.entry.overtimeInputs) };
+        if (body.entry.roleId === 'scheduling' && body.entry.cadence === 'weekly') sources = { ...sources, ...overtimeSources(body.entry.values, body.entry.overtimeInputs, undefined, schedulingDefaults, body.entry.overtimeBasis) };
         if (body.entry.roleId === 'marketing' && body.entry.cadence === 'weekly' && welcomeHomeConfigured(env)) {
           const cachedDefaults = await store.getWithMetadata(welcomeHomeCacheKey(env, body.entry.start, config.welcomeHome), { type: 'json' });
           sources = marketingSources(body.entry.values, cachedDefaults?.data);
         }
         const entry = { roleId: body.entry.roleId, cadence: body.entry.cadence, start: body.entry.start, values: body.entry.values, notes: body.entry.notes, goals, updatedAt: new Date().toISOString(), retentionSources: sources };
         if (body.entry.overtimeInputs != null) entry.overtimeInputs = { payrollHours: body.entry.overtimeInputs.payrollHours, billableHours: body.entry.overtimeInputs.billableHours };
+        if (body.entry.overtimeBasis != null) entry.overtimeBasis = body.entry.overtimeBasis;
         const result = await store.setJSON(key, entry, existing ? { onlyIfMatch: existing.etag } : { onlyIfNew: true });
         if (!result.modified) return json({ error: 'Someone saved this report first. Copy your draft, reload, and reconcile the changes.' }, 409);
         return json({ entry: { ...entry, revision: result.etag } });

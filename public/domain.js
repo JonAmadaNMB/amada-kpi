@@ -62,7 +62,9 @@ export const TIME_TO_HIRE_METHOD = 'interview-to-start-started-exclude-dnr-v2';
 export const SCHEDULING_IDS = ['billable', 'payroll', 'census', 'active-caregivers'];
 export const TERMINATION_METHOD = 'weekly-formal-termination-date-v1';
 const TERMINATION_DESCRIPTION = 'Unique AxisCare caregivers whose formal termination date falls in this Sunday–Saturday week. Includes DNR caregivers with an actual termination date. Inactive or DNR status alone is not a termination. Saved values and manual edits are preserved.';
-const OVERTIME_DESCRIPTION = 'Unbillable overtime hours = payroll overtime hours minus billable overtime hours for the same reporting week, with a minimum of zero. The documented AxisCare API does not expose these overtime totals; enter verified report totals in the calculator or enter this KPI manually.';
+const PREVIOUS_OVERTIME_DESCRIPTION = 'Unbillable overtime hours = payroll overtime hours minus billable overtime hours for the same reporting week, with a minimum of zero. The documented AxisCare API does not expose these overtime totals; enter verified report totals in the calculator or enter this KPI manually.';
+const OVERTIME_DESCRIPTION = 'Scheduled estimate: payroll overtime is payable hours above 40 per caregiver; billable overtime is billable hours above 40 for each caregiver–client pair in this Sunday–Saturday week. Full shifts belong to their start week. Unbillable overtime is payroll overtime minus billable overtime, minimum zero. Review against final reports, or enter verified totals manually.';
+export const OVERTIME_METHOD = 'scheduled-caregiver-client-overtime-40-v1';
 export const MARKETING_IDS = ['marketing-interactions', 'marketing-new-leads', 'marketing-assessments', 'marketing-agreements'];
 export function welcomeHomeSettings() { return { communityIds: [], interactionTypeIds: [], assessmentTypeIds: [], saleDateColumn: '' }; }
 export const normalizeExportColumn = value => String(value).trim().replace(/^\ufeff/, '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[\s-]+/g, '_');
@@ -126,7 +128,7 @@ export function upgradeConfig(input) {
   if (['Scheduled visit hours eligible for billing, including open visits. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.', 'Full scheduled hours for eligible visits starting in this Sunday–Saturday week, including open billable visits and hours after Saturday midnight. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.'].includes(billable?.description)) billable.description = BILLABLE_DESCRIPTION;
   const terminations = config.metrics.find(m => m.id === 'terminations'), overtime = config.metrics.find(m => m.id === 'overtime');
   if (terminations && !terminations.description) terminations.description = TERMINATION_DESCRIPTION;
-  if (overtime && !overtime.description) overtime.description = OVERTIME_DESCRIPTION;
+  if (overtime && (!overtime.description || overtime.description === PREVIOUS_OVERTIME_DESCRIPTION)) overtime.description = OVERTIME_DESCRIPTION;
   config.version = Math.max(6, config.version || 1);
   return config;
 }
@@ -325,9 +327,12 @@ export function calculateUnbillableOvertime(payrollHours, billableHours) {
   if ([payrollHours, billableHours].some(value => typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 10000000)) throw Error('Overtime totals must be nonnegative hours within the allowed range.');
   return Math.max(0, Math.round((payrollHours - billableHours) * 100) / 100);
 }
-export function overtimeSources(values, inputs, calculatedAt = new Date().toISOString()) {
+export function overtimeSources(values, inputs, calculatedAt = new Date().toISOString(), defaults, basis = 'entered-report-totals') {
   if (!values.overtime) return {};
   const matches = inputs && values.overtime.value === calculateUnbillableOvertime(inputs.payrollHours, inputs.billableHours);
+  const estimate = defaults?.overtimeEstimate;
+  if (matches && basis === 'scheduled-estimate' && defaults?.configured && estimate?.method === OVERTIME_METHOD && !estimate.blocked && inputs.payrollHours === estimate.payroll?.value && inputs.billableHours === estimate.billable?.value && values.overtime.value === estimate.value) return { overtime: { source: defaults.source === 'AxisCare' ? 'AxisCare schedule estimate' : 'Sample schedule estimate', calculatedAt: defaults.calculatedAt, method: OVERTIME_METHOD } };
+  if (basis === 'scheduled-estimate') return { overtime: { source: 'Manual entry', calculatedAt, method: 'manual-overtime-v1' } };
   return { overtime: { source: matches ? 'Entered overtime report totals' : 'Manual entry', calculatedAt, method: matches ? 'payroll-minus-billable-overtime-v1' : 'manual-overtime-v1' } };
 }
 export function normalizeSourceName(name) { return typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : ''; }
@@ -509,6 +514,9 @@ export function calculateSchedulingDefaults(visits, schedules, start, { schedule
     if (detailMap.has(row.id) && JSON.stringify(detailMap.get(row.id)) !== JSON.stringify(row)) conflictingDetails.add(row.id);
     detailMap.set(row.id, row);
   }
+  const payrollByCaregiver = new Map(), billableByPair = new Map();
+  const overtimeReasons = { payroll: new Set(), billable: new Set() };
+  const overtimeIssue = (fields, message) => fields.forEach(field => overtimeReasons[field].add(message));
   const reasons = Object.fromEntries(SCHEDULING_IDS.map(id => [id, new Set()]));
   const reviewRecords = Object.fromEntries(SCHEDULING_IDS.map(id => [id, new Map()]));
   const issue = (ids, message, recordId) => ids.forEach(id => {
@@ -524,12 +532,12 @@ export function calculateSchedulingDefaults(visits, schedules, start, { schedule
   }
   for (const [index, v] of visits.entries()) {
     const id = String(v.id ?? ''), signature = JSON.stringify(v);
-    if (!id) { issue(SCHEDULING_IDS, 'A visit is missing its identifier.', 'missing-' + index); continue; }
-    if (seen.has(id)) { if (seen.get(id) !== signature) issue(SCHEDULING_IDS, 'Duplicate visits have conflicting schedule data.', id); continue; }
+    if (!id) { issue(SCHEDULING_IDS, 'A visit is missing its identifier.', 'missing-' + index); overtimeIssue(['payroll', 'billable'], 'A visit is missing its identifier; unique scheduled overtime cannot be verified.'); continue; }
+    if (seen.has(id)) { if (seen.get(id) !== signature) { issue(SCHEDULING_IDS, 'Duplicate visits have conflicting schedule data.', id); overtimeIssue(['payroll', 'billable'], 'Duplicate visits have conflicting schedule data.'); } continue; }
     seen.set(id, signature);
     if (v.removed === true) continue;
     const a = scheduledInstant(v.scheduledStartDate), b = scheduledInstant(v.scheduledEndDate);
-    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) { issue(SCHEDULING_IDS, 'Some visits need valid scheduled start and end times.', id); continue; }
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) { issue(SCHEDULING_IDS, 'Some visits need valid scheduled start and end times.', id); overtimeIssue(['payroll', 'billable'], 'Some visits need valid scheduled start and end times.'); continue; }
     const overlap = Math.min(b, until) - Math.max(a, from);
     if (overlap <= 0) continue;
     includedVisits++;
@@ -545,7 +553,9 @@ export function calculateSchedulingDefaults(visits, schedules, start, { schedule
     // or requires billing/payroll metadata for this week's hour totals.
     if (a < from || a >= until) continue;
     hourVisits++;
-    if (v.caregiverId === undefined) issue(['payroll'], 'Some visits have unknown caregiver assignments.', id);
+    if (v.caregiverId === undefined) { issue(['payroll'], 'Some visits have unknown caregiver assignments.', id); overtimeIssue(['payroll', 'billable'], 'Some starting visits have unknown caregiver assignments.'); }
+    if (v.caregiverId != null && v.clientId == null) overtimeIssue(['billable'], 'Some assigned starting visits have no client identifier; caregiver–client overtime cannot be verified.');
+    const hourIssue = (field, message) => { issue([field], message, id); if (v.caregiverId !== null) overtimeIssue([field], message); };
     const scheduleId = visitScheduleId(id), standalone = scheduleId === '0';
     const parent = scheduleId != null && !standalone ? scheduleMap.get(scheduleId) : null;
     const detail = detailMap.get(id);
@@ -554,7 +564,7 @@ export function calculateSchedulingDefaults(visits, schedules, start, { schedule
       if (field === 'payroll' && v.caregiverId == null) continue;
       const fromList = typeof v[flag] === 'boolean', fromDetail = typeof detail?.[flag] === 'boolean';
       if (conflictingDetails.has(id) || fromList && fromDetail && v[flag] !== detail[flag]) {
-        issue([field], 'Visit-level billing/payroll settings changed or conflict. Refresh and review the affected hours.', id); continue;
+        hourIssue(field, 'Visit-level billing/payroll settings changed or conflict. Refresh and review the affected hours.'); continue;
       }
       // Explicit visit flags override parent settings. A reference of zero has
       // no usable parent: only an actual boolean on this visit is sufficient.
@@ -565,17 +575,26 @@ export function calculateSchedulingDefaults(visits, schedules, start, { schedule
         if (standalone) message = 'Standalone visits (zero schedule reference) do not expose an explicit ' + (field === 'billable' ? 'do-not-bill' : 'do-not-pay') + ' flag in the AxisCare read response. Their ' + (field === 'billable' ? 'billable' : 'payroll') + ' hours require verified manual totals or additional data from AxisCare.' + (visitSettingsErrors[id] ? ' ' + visitSettingsErrors[id] : '');
         else if (scheduleId == null) message = 'Some starting visits do not have a readable schedule reference, so their billing/payroll settings cannot be matched.';
         else message = scheduleError || (conflictingSchedules.has(scheduleId) ? 'A referenced schedule has conflicting ' + (field === 'billable' ? 'billing' : 'payroll') + ' settings.' : parent ? 'Some schedules do not expose a ' + (field === 'billable' ? 'do-not-bill' : 'do-not-pay') + ' setting.' : (field === 'billable' ? 'Billing' : 'Payroll') + ' settings could not be retrieved for every referenced schedule. Some historical or inactive-client schedules may be unavailable.');
-        issue([field], message, id); continue;
+        hourIssue(field, message); continue;
       }
       if (standalone) standaloneEligibility[field === 'billable' ? 'billingFlagsAvailable' : 'payrollFlagsAvailable']++;
       if (setting) continue;
       const hourly = v.type === 'Hourly' && (direct || !parent?.type || parent.type === 'Hourly');
-      if (!hourly) { issue([field], 'Non-hourly or unrecognized visit types need manual review before they can be expressed as ' + (field === 'billable' ? 'billable' : 'payroll') + ' hours.', id); continue; }
-      if (field === 'billable') billable += (b - a) / 3600000; else payroll += (b - a) / 3600000;
+      if (!hourly) { hourIssue(field, 'Non-hourly or unrecognized visit types need manual review before they can be expressed as ' + (field === 'billable' ? 'billable' : 'payroll') + ' hours.'); continue; }
+      const hours = (b - a) / 3600000;
+      if (field === 'billable') {
+        billable += hours;
+        if (v.caregiverId != null && v.clientId != null) { const pair = JSON.stringify([String(v.caregiverId), String(v.clientId)]); billableByPair.set(pair, (billableByPair.get(pair) || 0) + hours); }
+      } else { payroll += hours; const caregiver = String(v.caregiverId); payrollByCaregiver.set(caregiver, (payrollByCaregiver.get(caregiver) || 0) + hours); }
     }
   }
+  const overtimeTotal = groups => Math.round([...groups.values()].reduce((sum, hours) => sum + Math.max(0, hours - 40), 0) * 100) / 100;
+  const component = field => ({ value: overtimeTotal(field === 'payroll' ? payrollByCaregiver : billableByPair), blocked: overtimeReasons[field].size > 0, reasons: [...overtimeReasons[field]] });
+  const overtimeEstimate = { method: OVERTIME_METHOD, basis: 'scheduled-shift-start-week', thresholdHours: 40, payroll: component('payroll'), billable: component('billable') };
+  overtimeEstimate.blocked = overtimeEstimate.payroll.blocked || overtimeEstimate.billable.blocked;
+  overtimeEstimate.value = overtimeEstimate.blocked ? null : calculateUnbillableOvertime(overtimeEstimate.payroll.value, overtimeEstimate.billable.value);
   const values = { billable: Math.round(billable * 100) / 100, payroll: Math.round(payroll * 100) / 100, census: clients.size, 'active-caregivers': caregivers.size };
-  return { payloadVersion: 5, cadence: 'weekly', start, end, method: SCHEDULING_METHOD, includedVisits, hourVisits, standaloneEligibility, excludedCaregiverCount: excludedCaregivers.size, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], reviewVisitCount: new Set([...reviewRecords[id].values()].flatMap(records => [...records])).size, reviewReasons: [...reviewRecords[id]].map(([message, records]) => ({ message, visits: records.size })), method: ['billable', 'payroll'].includes(id) ? SCHEDULING_METHOD : id === 'active-caregivers' ? 'scheduled-caregivers-exclude-dnr-v1' : 'scheduled-visits-v1' }])) };
+  return { payloadVersion: 6, overtimeEstimate, cadence: 'weekly', start, end, method: SCHEDULING_METHOD, includedVisits, hourVisits, standaloneEligibility, excludedCaregiverCount: excludedCaregivers.size, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], reviewVisitCount: new Set([...reviewRecords[id].values()].flatMap(records => [...records])).size, reviewReasons: [...reviewRecords[id]].map(([message, records]) => ({ message, visits: records.size })), method: ['billable', 'payroll'].includes(id) ? SCHEDULING_METHOD : id === 'active-caregivers' ? 'scheduled-caregivers-exclude-dnr-v1' : 'scheduled-visits-v1' }])) };
 }
 export function sourceOfHirePrefill(rows, touched, calculated, saved = false) {
   if (!calculated || calculated.blocked || touched || saved || rows.some(r => normalizeSourceName(r.name) !== '' || String(r.count ?? '') !== '')) return null;
@@ -749,6 +768,7 @@ export function validateEntry(entry, config, now = today()) {
     if (entry.roleId !== 'scheduling' || entry.cadence !== 'weekly' || typeof inputs !== 'object' || Array.isArray(inputs) || Object.keys(inputs).length !== 2 || !('payrollHours' in inputs) || !('billableHours' in inputs)) throw Error('Invalid overtime inputs. Use payroll and billable overtime hours on a weekly Scheduler report.');
     calculateUnbillableOvertime(inputs.payrollHours, inputs.billableHours);
   }
+  if (entry.overtimeBasis != null && (!entry.overtimeInputs || !['entered-report-totals', 'scheduled-estimate'].includes(entry.overtimeBasis))) throw Error('Invalid overtime basis. Use report totals or a scheduled estimate with both overtime inputs.');
   const metrics = config.metrics.filter(m => m.roleId === entry.roleId && m.cadence === entry.cadence);
   for (const [id, cell] of Object.entries(entry.values)) {
     const m = metrics.find(m => m.id === id);

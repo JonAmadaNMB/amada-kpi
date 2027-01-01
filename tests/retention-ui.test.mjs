@@ -38,7 +38,7 @@ async function fixture(fetchImpl, { terminations = false } = {}) {
   node('#welcomehome-settings').querySelectorAll = document.querySelectorAll;
   const context = vm.createContext({ D, BRAND_LOGO: '/amada-logo-placeholder.svg', document, localStorage: { getItem: () => null, setItem() {} }, URLSearchParams, location: { search: '?demo=1' }, crypto: webcrypto, structuredClone, console, fetch: fetchImpl, setTimeout: () => 0, clearTimeout() {}, window: { addEventListener() {} } });
   const app = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*;\n/gm, '');
-  vm.runInContext(app + '\nglobalThis.ui = { state, entryView, loadRetentionDefaults, getEntryDraft, currentSourceRows, dashboard, loadDashboardSources, sourcesChart, loadSchedulingDefaults, loadMarketingDefaults, welcomeHomeSettingsForm, loadWelcomeHomeChoices, saveWelcomeHome, updateDynamicGoals, entryWeeklyAverages, loadTerminationDefaults, updateOvertimePreview, saveEntry };', context);
+  vm.runInContext(app + '\nglobalThis.ui = { state, entryView, loadRetentionDefaults, getEntryDraft, currentSourceRows, dashboard, loadDashboardSources, sourcesChart, loadSchedulingDefaults, loadMarketingDefaults, welcomeHomeSettingsForm, loadWelcomeHomeChoices, saveWelcomeHome, updateDynamicGoals, entryWeeklyAverages, loadTerminationDefaults, updateOvertimePreview, saveEntry, applyOvertimeEstimate, metricModal };', context);
   const ui = context.ui;
   Object.assign(ui.state, { demo: false, tab: 'entry', entryRole: 'recruiting', cadence: 'monthly', entryStart: '2024-04-01', dirty: false });
   if (!terminations) ui.state.data.config.metrics.find(m => m.id === 'terminations').active = false;
@@ -449,7 +449,7 @@ test('blocked termination data, provider errors and an in-flight save do not cha
 test('overtime preview requires both verified totals, applies only by choice, persists inputs and preserves a manual override', async () => {
   const f = await fixture(async () => new Response(JSON.stringify({ configured: false, message: 'No schedule' })));
   schedulerState(f); f.ui.entryView();
-  assert.match(f.node('#main').innerHTML, /Automatic overtime totals are unavailable/);
+  assert.match(f.node('#main').innerHTML, /public API does not expose final overtime report totals/);
   f.fields.get('overtime__value').value = '12'; f.fields.get('overtime__payrollHours').value = '35.5'; f.ui.updateOvertimePreview();
   assert.equal(f.node('#use-overtime').disabled, true); assert.throws(() => f.ui.getEntryDraft(), /both overtime totals/);
   f.fields.get('overtime__billableHours').value = '8'; f.ui.updateOvertimePreview();
@@ -469,4 +469,63 @@ test('saved overtime components render on reload and survive an archived KPI wit
   f.ui.state.data.config.metrics.find(m => m.id === 'overtime').active = false;
   f.fields.delete('overtime__payrollHours'); f.fields.delete('overtime__billableHours');
   assert.equal(f.ui.getEntryDraft().overtimeInputs.payrollHours, 10); assert.equal(f.ui.getEntryDraft().values.overtime.value, 6);
+});
+
+const scheduledOvertimeDefaults = (start = '2024-04-07', payroll = 10, billable = 5) => ({ ...scheduleDefaults(start), overtimeEstimate: { method: D.OVERTIME_METHOD, basis: 'scheduled-shift-start-week', thresholdHours: 40, payroll: { value: payroll, blocked: false, reasons: [] }, billable: { value: billable, blocked: false, reasons: [] }, blocked: false, value: Math.max(0, payroll - billable) } });
+const overtimeInputEvent = (f, name = 'overtime__value') => f.listeners.get('input')({ target: { name, closest: selector => selector === '#entry-form' ? f.node('#entry-form') : { dataset: { kpi: 'overtime' } } } });
+test('scheduled overtime fills a blank untouched KPI and components with estimate provenance', async () => {
+  const f = await fixture(async () => new Response(JSON.stringify(scheduledOvertimeDefaults()))); schedulerState(f);
+  f.ui.entryView(); await settle();
+  assert.equal(f.fields.get('overtime__value').value, '5'); assert.equal(f.fields.get('overtime__payrollHours').value, '10'); assert.equal(f.fields.get('overtime__billableHours').value, '5');
+  assert.equal(f.ui.getEntryDraft().overtimeBasis, 'scheduled-estimate'); assert.match(f.node('#overtime-estimate-status').innerHTML, /AxisCare scheduled estimate/);
+  assert.match(f.node('#overtime-estimate-status').innerHTML, /caregiver–client pair/); assert.match(f.node('#overtime-preview').textContent, /5 hours/);
+  f.fields.get('overtime__payrollHours').value = '12'; overtimeInputEvent(f, 'overtime__payrollHours');
+  assert.equal(f.ui.getEntryDraft().overtimeBasis, 'entered-report-totals');
+});
+test('schedule refresh preserves entered zeroes, partial components and touched blanks; explicit apply can replace them', async () => {
+  for (const mode of ['zero', 'partial', 'touched']) {
+    let resolve; const f = await fixture(() => new Promise(r => { resolve = r; })); schedulerState(f);
+    if (mode === 'zero') f.fields.get('overtime__value').value = '0';
+    if (mode === 'partial') f.fields.get('overtime__payrollHours').value = '3';
+    f.ui.entryView(); if (mode === 'touched') overtimeInputEvent(f);
+    resolve(new Response(JSON.stringify(scheduledOvertimeDefaults()))); await settle();
+    assert.equal(f.fields.get('overtime__value').value, mode === 'zero' ? '0' : '');
+    assert.equal(f.fields.get('overtime__payrollHours').value, mode === 'partial' ? '3' : '');
+    await f.listeners.get('click')({ target: { closest: () => ({ dataset: { action: 'use-scheduled-overtime' } }) } });
+    assert.equal(f.fields.get('overtime__value').value, '5'); assert.equal(f.fields.get('overtime__payrollHours').value, '10');
+    assert.equal(f.ui.getEntryDraft().overtimeBasis, 'scheduled-estimate');
+  }
+});
+test('incomplete overtime only shows complete components, escapes review text and preserves entered values', async () => {
+  const defaults = scheduledOvertimeDefaults(); defaults.overtimeEstimate.payroll.blocked = true; defaults.overtimeEstimate.payroll.reasons = ['<script>Private data not returned</script>']; defaults.overtimeEstimate.blocked = true; defaults.overtimeEstimate.value = null;
+  const f = await fixture(async () => new Response(JSON.stringify(defaults))); schedulerState(f); f.fields.get('overtime__value').value = '7'; f.ui.entryView(); await settle();
+  assert.equal(f.fields.get('overtime__value').value, '7'); assert.equal(f.fields.get('overtime__payrollHours').value, '');
+  const html = f.node('#overtime-estimate-status').innerHTML; assert.match(html, /Needs review/); assert.match(html, /&lt;script&gt;/); assert.doesNotMatch(html, /<script>|use-scheduled-overtime|Payroll overtime: 10/);
+  assert.equal(f.fields.get('billable__value').value, '8');
+});
+test('overtime results cannot cross weeks, override newer refreshes or change fields during a save', async () => {
+  const pending = []; const f = await fixture(() => new Promise(r => pending.push(r))); schedulerState(f);
+  f.ui.entryView(); f.ui.state.entryStart = '2024-04-14'; f.ui.entryView();
+  pending[0](new Response(JSON.stringify(scheduledOvertimeDefaults()))); await settle(); assert.equal(f.fields.get('overtime__value').value, '');
+  const newer = f.ui.loadSchedulingDefaults({ refresh: true }); pending[2](new Response(JSON.stringify(scheduledOvertimeDefaults('2024-04-14', 12, 4)))); await newer;
+  pending[1](new Response(JSON.stringify(scheduledOvertimeDefaults('2024-04-14', 10, 0)))); await settle(); assert.equal(f.fields.get('overtime__value').value, '8');
+  const savePending = f.ui.loadSchedulingDefaults({ refresh: true }); f.ui.state.busy = true; f.fields.get('overtime__value').value = '';
+  pending[3](new Response(JSON.stringify(scheduledOvertimeDefaults('2024-04-14', 20, 1)))); await savePending;
+  assert.equal(f.fields.get('overtime__value').value, ''); assert.equal(f.ui.state.busy, true);
+});
+test('archived overtime retains saved components and basis without applying defaults', async () => {
+  const f = await fixture(async () => new Response(JSON.stringify(scheduledOvertimeDefaults()))); schedulerState(f);
+  f.ui.state.data.config.metrics.find(m => m.id === 'overtime').active = false;
+  f.fields.delete('overtime__value'); f.fields.delete('overtime__payrollHours'); f.fields.delete('overtime__billableHours');
+  f.ui.state.data.entries[D.entryKey('scheduling', 'weekly', '2024-04-07')] = { values: { overtime: { value: 3 } }, overtimeInputs: { payrollHours: 5, billableHours: 2 }, overtimeBasis: 'scheduled-estimate', notes: '' };
+  f.ui.entryView(); await settle();
+  const draft = f.ui.getEntryDraft(); assert.equal(draft.values.overtime.value, 3); assert.equal(draft.overtimeInputs.payrollHours, 5); assert.equal(draft.overtimeBasis, 'scheduled-estimate');
+  assert.doesNotMatch(f.node('#main').innerHTML, /id="overtime-estimate-status"/);
+});
+test('dashboard totals and period details identify scheduled overtime separately from entered report values', async () => {
+  const f = await fixture(async () => new Response(JSON.stringify({ configured: false, message: 'No source data' })));
+  f.ui.state.range = { start: '2024-04-01', end: '2024-04-30' }; f.ui.state.role = 'scheduling';
+  f.ui.state.data.entries = Object.fromEntries([['2024-04-07', D.OVERTIME_METHOD], ['2024-04-14', 'payroll-minus-billable-overtime-v1']].map(([start, method]) => [D.entryKey('scheduling', 'weekly', start), { values: { overtime: { value: 5 } }, retentionSources: { overtime: { method } } }]));
+  f.ui.dashboard(); assert.match(f.node('#main').innerHTML, /Includes scheduled estimates · 1 week/);
+  f.ui.metricModal('overtime'); assert.match(f.node('#modal-root').innerHTML, /Scheduled estimate/); assert.equal((f.node('#modal-root').innerHTML.match(/class="cell-meta">Scheduled estimate/g) ?? []).length, 1);
 });

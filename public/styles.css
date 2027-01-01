@@ -11,3 +11,5 @@ input,textarea,select{color:#f3f6ff;background:#101827;border:1px solid #526079;
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}.chart-line{stroke-dasharray:none;stroke-dashoffset:0}.chart-bar{transform:none}}
 
 .overtime-calculator{margin-top:14px;padding:16px;border:1px solid #40516d;border-radius:12px;background:#101827}.overtime-inputs{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.overtime-calculator output{display:block;margin:14px 0 8px;color:var(--cyan);font-size:14px}.overtime-calculator .field-description:last-child{margin:10px 0 0}@media(min-width:600px){.overtime-inputs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.overtime-estimate{border-bottom:1px solid #40516d;padding-bottom:14px;margin-bottom:14px;font-size:12px;line-height:1.7;color:#cdd7e9}.overtime-estimate>strong{color:var(--cyan)}.overtime-estimate p{margin:8px 0}.overtime-estimate p:last-child{font-size:11px;color:#a8b6cf}
