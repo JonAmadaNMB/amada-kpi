@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getSchedulingDefaults, schedulingCacheKey } from '../server/axiscare-scheduling.mjs';
-import { createHandler } from '../server/api-core.mjs';
+import { getSchedulingDefaults as calculateWithAxisCare, schedulingCacheKey } from '../server/axiscare-scheduling.mjs';
+import { createHandler as createApiHandler } from '../server/api-core.mjs';
+// These fixtures focus on Visits/Schedules. Supply a complete empty DNR cohort;
+// dnr-api.test.mjs exercises the actual class lookup, pagination and failures.
+const withNoDnrCaregivers = fetchImpl => async (url, options) => new URL(url).pathname === '/api/caregivers'
+  ? new Response(JSON.stringify({ success: true, errors: [], results: { caregivers: [], nextPage: null } }))
+  : (fetchImpl || fetch)(url, options);
+const getSchedulingDefaults = options => calculateWithAxisCare({ ...options, fetchImpl: withNoDnrCaregivers(options.fetchImpl) });
+const createHandler = options => createApiHandler({ ...options, fetchImpl: withNoDnrCaregivers(options.fetchImpl) });
 const env = { APP_ACCESS_CODE: 'short', SESSION_SECRET: 'session-signing-secret-more-than-32-characters', AXISCARE_SITE_NUMBER: '12345', AXISCARE_API_TOKEN: 'mock-api-token-not-live' };
 const visit = { id: 's=1:d=2024-04-08', client: { id: 10, firstName: 'PRIVATE_CLIENT' }, caregiver: { id: 20, firstName: 'PRIVATE_CAREGIVER' }, scheduledStartDate: '2024-04-08T09:00:00-04:00', scheduledEndDate: '2024-04-08T17:00:00-04:00', startDate: '2024-04-08T09:01:00-04:00', endDate: '2024-04-08T18:00:00-04:00', type: 'Hourly', removed: false, clockIn: { coordinates: { latitude: 1, longitude: 2 } }, memo: { text: 'PRIVATE_MEMO' } };
 const schedule = { scheduleId: 1, type: 'Hourly', doNotBill: false, doNotPay: false, client: { firstName: 'PRIVATE_CLIENT' }, planName: 'PRIVATE_PLAN' };
@@ -39,7 +46,7 @@ test('unsafe, repeating, narrowed and partial visit pagination never produces de
     await assert.rejects(getSchedulingDefaults({ store, env, start: '2024-04-07', fetchImpl: async () => { calls++; return response('visits', [visit], nextPage); } }), /pagination|window/);
     assert.equal(calls, 1); assert.equal(store.records.size, 0);
   }
-  await assert.rejects(getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async () => new Response('{}', { status: 207 }) }), /complete visits/);
+  await assert.rejects(getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async () => new Response('{}', { status: 207 }) }), /visits.*HTTP 207/);
   await assert.rejects(getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async () => response('visits', [visit], null, ['partial']) }), /incomplete/);
 });
 test('scheduling endpoints require the shared session; saves preserve goals and provenance', async () => {
@@ -144,7 +151,7 @@ test('reordered query fields and URL fragments cannot evade repeated-page detect
   }
 });
 test('the pagination fix bypasses previously cached scheduling warnings without touching saved reports', async () => {
-  const store = memoryStore(), newKey = schedulingCacheKey(env, '2024-04-07'), oldKey = newKey.replace('/v3/', '/v2/');
+  const store = memoryStore(), newKey = schedulingCacheKey(env, '2024-04-07'), oldKey = newKey.replace('/v4/', '/v3/');
   await store.setJSON(oldKey, { payloadVersion: 1, start: '2024-04-07', method: 'scheduled-visits-v1', calculatedAt: new Date().toISOString(), metrics: { billable: { value: 0, blocked: true, reasons: ['unsupported scheduling pagination parameter'] } } });
   const savedReport = { values: { billable: { value: 42 } }, notes: 'Saved report' };
   await store.setJSON('entries/scheduling/weekly/2024-04-07', savedReport);
@@ -163,7 +170,7 @@ test('referenced schedules are fetched by ID without a reporting-date filter', a
   } });
   assert.equal(lookups.length, 1); assert.equal(result.metrics.billable.value, 8); assert.equal(result.metrics.payroll.value, 8);
   assert.equal(result.metrics.billable.blocked, false);
-  assert.deepEqual(result.scheduleLookup, { requested: 1, found: 1, unavailable: 0, requests: 1 });
+  assert.deepEqual(result.scheduleLookup, { requested: 1, found: 1, unavailable: 0, requests: 1, fallbackRequests: 0 });
 });
 test('one unavailable schedule in a batch does not hide the other schedules or complete people counts', async () => {
   const visits = [1, 2, 3].map(id => ({ ...visit, id: 's=' + id + ':d=2024-04-08', client: { id }, caregiver: { id } }));
@@ -218,4 +225,45 @@ test('removed and outside-week visits do not cause unnecessary schedule lookups'
   } });
   assert.equal(requests, 1); assert.equal(result.scheduleLookup.requested, 0);
   assert.ok(Object.values(result.metrics).every(metric => metric.value === 0 && !metric.blocked));
+});
+test('rejected schedule-ID batches are split into smaller requests without losing valid schedules', async () => {
+  const visits = [1, 2, 3].map(id => ({ ...visit, id: 's=' + id + ':d=2024-04-08', client: { id }, caregiver: { id } }));
+  let rejections = 0;
+  const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => {
+    const query = new URL(url).searchParams;
+    if (url.includes('/visits')) return response('visits', visits);
+    assert.ok(query.has('scheduleIds'));
+    const ids = query.get('scheduleIds').split(',');
+    if (ids.length > 1) { rejections++; return new Response('{}', { status: 422 }); }
+    return response('schedules', ids.map(id => ({ ...schedule, scheduleId: Number(id) })));
+  } });
+  assert.equal(rejections, 2); assert.equal(result.scheduleLookup.found, 3); assert.equal(result.scheduleLookup.fallbackRequests, 0);
+  assert.equal(result.metrics.billable.blocked, false); assert.equal(result.metrics.billable.value, 24); assert.equal(result.warnings.length, 0);
+});
+test('a dated-catalog fallback recovers matching references when ID-mode requests are rejected', async () => {
+  let fallback = 0;
+  const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => {
+    const query = new URL(url).searchParams;
+    if (url.includes('/visits')) return response('visits', [visit]);
+    if (query.has('scheduleIds')) return new Response('{}', { status: 400 });
+    fallback++; assert.equal(query.get('startDate'), '2024-04-06'); assert.equal(query.get('endDate'), '2024-04-14');
+    return response('schedules', [schedule, { ...schedule, scheduleId: 999 }]);
+  } });
+  assert.equal(fallback, 1); assert.equal(result.scheduleLookup.fallbackRequests, 1); assert.equal(result.scheduleLookup.found, 1);
+  assert.equal(result.metrics.billable.value, 8); assert.equal(result.metrics.billable.blocked, false); assert.equal(result.warnings.length, 0);
+});
+test('unresolved schedule requests report HTTP status and request mode without response-body details', async () => {
+  const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => url.includes('/visits') ? response('visits', [visit]) : new Response('PRIVATE_UPSTREAM_DETAILS', { status: 422 }) });
+  assert.equal(result.metrics.billable.blocked, true); assert.equal(result.metrics.payroll.blocked, true);
+  assert.match(result.metrics.billable.reasons[0], /by schedule ID.*HTTP 422/); assert.match(result.metrics.billable.reasons[0], /by date range.*HTTP 422/);
+  assert.ok(!JSON.stringify(result).includes('PRIVATE_UPSTREAM_DETAILS')); assert.equal(result.metrics.census.blocked, false);
+});
+test('schedule rate-limit responses do not trigger batch splitting or additional catalog requests', async () => {
+  let requests = 0;
+  const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => {
+    if (url.includes('/visits')) return response('visits', [visit]);
+    requests++; return new Response('{}', { status: 429 });
+  } });
+  assert.equal(requests, 1); assert.equal(result.scheduleLookup.fallbackRequests, 0);
+  assert.match(result.metrics.billable.reasons[0], /HTTP 429/);
 });

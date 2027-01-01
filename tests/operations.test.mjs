@@ -105,3 +105,31 @@ test('review diagnostics count unique affected visits without returning visit or
   assert.equal(result.metrics.billable.reviewReasons[0].visits, 2);
   assert.ok(!JSON.stringify(result).includes(a.id)); assert.ok(!JSON.stringify(result).includes('"caregiverId"'));
 });
+test('DNR excludes a caregiver once across visits while retaining that caregiver’s billable and payroll hours', () => {
+  const visits = [visit(1), visit(1, '2024-04-09'), visit(2)];
+  const result = D.calculateSchedulingDefaults(visits, [schedule(1), schedule(2)], '2024-04-07', { excludedCaregiverIds: ['1', '999'] });
+  assert.equal(result.metrics['active-caregivers'].value, 1); assert.equal(result.excludedCaregiverCount, 1);
+  assert.equal(result.metrics.billable.value, 24); assert.equal(result.metrics.payroll.value, 24); assert.equal(result.metrics.census.value, 2);
+  assert.equal(result.metrics['active-caregivers'].method, 'scheduled-caregivers-exclude-dnr-v1');
+});
+test('DNR class verification failure is limited to the active-caregiver metric', () => {
+  const result = D.calculateSchedulingDefaults([visit(1)], [schedule(1)], '2024-04-07', { caregiverClassError: 'DNR class lookup unavailable.' });
+  assert.equal(result.metrics['active-caregivers'].blocked, true);
+  assert.equal(result.metrics.billable.blocked, false); assert.equal(result.metrics.payroll.blocked, false); assert.equal(result.metrics.census.blocked, false);
+});
+test('visit-scope comparison distinguishes carry-in visits and scheduled versus rounded durations', () => {
+  const carry = visit(1, '2024-04-06', { scheduledStartDate: '2024-04-06T23:00:00-04:00', scheduledEndDate: '2024-04-07T01:00:00-04:00' });
+  const weekday = visit(2, '2024-04-08', { roundedStartDate: '2024-04-08T09:15:00-04:00', roundedEndDate: '2024-04-08T16:45:00-04:00' });
+  const overnight = visit(3, '2024-04-13', { scheduledStartDate: '2024-04-13T22:00:00-04:00', scheduledEndDate: '2024-04-14T02:00:00-04:00', roundedStartDate: '2024-04-13T22:15:00-04:00', roundedEndDate: '2024-04-14T01:45:00-04:00' });
+  const result = D.scheduleComparison([carry, weekday, weekday, overnight], '2024-04-07');
+  assert.equal(result.available, true); assert.equal(result.overlappingVisits, 3); assert.equal(result.startingVisits, 2);
+  assert.equal(result.carryInVisits, 1); assert.equal(result.carryOutVisits, 1);
+  assert.equal(result.clippedScheduledHours, 11); assert.equal(result.startingScheduledHours, 12); assert.equal(result.startingRoundedHours, 11);
+});
+test('unavailable comparison inputs never become complete zero totals, and hour display preserves hundredths', () => {
+  const result = D.scheduleComparison([visit(1)], '2024-04-07');
+  assert.equal(result.available, true); assert.equal(result.startingRoundedHours, null); assert.equal(result.missingRoundedRecords, 1);
+  const invalid = D.scheduleComparison([visit(1, '2024-04-08', { scheduledStartDate: 'bad date' })], '2024-04-07');
+  assert.equal(invalid.available, false); assert.equal(invalid.startingScheduledHours, null);
+  assert.equal(D.format(706.75, 'hours'), '706.75');
+});

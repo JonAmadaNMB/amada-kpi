@@ -63,7 +63,7 @@ export function timeToHireMetric(cadence = 'monthly') {
   return metric(timeToHireId(cadence), 'recruiting', `Average time to hire${cadence === 'weekly' ? ' · weekly' : ''}`, cadence, 'days', goal(null, 10), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total calendar days from interview to start', denominatorLabel: 'Caregivers hired in this period', description: 'For caregivers whose hire date falls in this report period, average start date minus interview date. Counts include later departures. Missing or invalid dates require review before applying the default.' });
 }
 export function activeCaregiversMetric() {
-  return metric('active-caregivers', 'scheduling', 'Active caregivers · scheduled', 'weekly', 'count', goal(null, null, { dynamic: 'census', comparison: 'equal' }), { aggregation: 'latest', description: 'Unique caregivers assigned to non-removed visits overlapping this Sunday–Saturday week. Goal equals this same week’s active client census. Current Active/Inactive status is not used.' });
+  return metric('active-caregivers', 'scheduling', 'Active caregivers · scheduled', 'weekly', 'count', goal(null, null, { dynamic: 'census', comparison: 'equal' }), { aggregation: 'latest', description: 'Unique caregivers assigned to non-removed visits overlapping this Sunday–Saturday week, excluding caregivers with current AxisCare class code DNR (Exclude from all shift recommendations). Goal equals this same week’s active client census. Current Active/Inactive status is not used.' });
 }
 export function weeklyHiringMetrics() {
   return [
@@ -87,11 +87,13 @@ export function upgradeConfig(input) {
     if (m.numeratorLabel === 'Caregivers still active at milestone') m.numeratorLabel = 'Caregivers retained through the milestone';
     if (m.description === 'Only include hires who have reached this milestone. Use a new eligible cohort each month; do not repeatedly count the same hires.') m.description = 'Hires whose milestone falls in this reporting month. Formal termination dates determine retention; inactive status does not reduce it.';
   }
-  config.version = Math.max(4, config.version || 1);
+  const caregivers = config.metrics.find(m => m.id === 'active-caregivers');
+  if (caregivers?.description === 'Unique caregivers assigned to non-removed visits overlapping this Sunday–Saturday week. Goal equals this same week’s active client census. Current Active/Inactive status is not used.') caregivers.description = activeCaregiversMetric().description;
+  config.version = Math.max(5, config.version || 1);
   return config;
 }
 export function defaultConfig() {
-  return { version: 4, roles: structuredClone(ROLES), metrics: [
+  return { version: 5, roles: structuredClone(ROLES), metrics: [
     metric('contacts', 'marketing', 'Contacts per day', 'weekly', 'contacts/day', goal(10, null, { stretch: 15 }), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total contacts', denominatorLabel: 'Working days', description: 'Average contacts per working day. Enter total contacts and days worked. 10 is the minimum; 15 is a stretch goal, so exceeding 15 still meets the goal.' }),
     metric('referrals', 'marketing', 'Referrals', 'weekly', 'count', goal(4)),
     metric('marketing-conversion', 'marketing', 'Assessment-to-sale conversion', 'weekly', 'percent', goal(75), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Assessments converted to sales', denominatorLabel: 'Assessments in the same cohort', description: 'Use the same assessment cohort in both counts. A zero denominator is not a 0% result.' }),
@@ -150,7 +152,7 @@ export function status(value, g) {
 }
 export function format(value, unit = 'count') {
   if (value == null || !Number.isFinite(value)) return '—';
-  const n = new Intl.NumberFormat('en-US', { maximumFractionDigits: unit === 'count' ? 0 : 1 }).format(value);
+  const n = new Intl.NumberFormat('en-US', { maximumFractionDigits: unit === 'count' ? 0 : unit === 'hours' ? 2 : 1 }).format(value);
   return n + (unit === 'percent' ? '%' : '');
 }
 export function goalLabel(g, unit = 'count') {
@@ -364,10 +366,44 @@ export function requiredScheduleIds(visits, start) {
   }
   return [...ids].sort();
 }
-export function calculateSchedulingDefaults(visits, schedules, start, { scheduleError = '' } = {}) {
+export function requiredCaregiverIds(visits, start) {
+  if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
+  const from = zonedMidnight(start), until = zonedMidnight(addDays(start, 7)), ids = new Set();
+  for (const visit of visits) {
+    if (visit.removed === true || visit.caregiverId == null) continue;
+    const a = scheduledInstant(visit.scheduledStartDate), b = scheduledInstant(visit.scheduledEndDate);
+    if (Number.isFinite(a) && Number.isFinite(b) && b > a && Math.min(b, until) > Math.max(a, from)) ids.add(String(visit.caregiverId));
+  }
+  return [...ids].sort();
+}
+export function scheduleComparison(visits, start) {
+  if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
+  const from = zonedMidnight(start), until = zonedMidnight(addDays(start, 7)), seen = new Map();
+  let overlapping = 0, starting = 0, carryIn = 0, carryOut = 0, clippedHours = 0, startingHours = 0, roundedHours = 0, missingRounded = 0, invalid = 0;
+  for (const visit of visits) {
+    if (visit.removed === true) continue;
+    const id = String(visit.id ?? ''), signature = JSON.stringify(visit);
+    if (!id) { invalid++; continue; }
+    if (seen.has(id)) { if (seen.get(id) !== signature) invalid++; continue; }
+    seen.set(id, signature);
+    const a = scheduledInstant(visit.scheduledStartDate), b = scheduledInstant(visit.scheduledEndDate);
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) { invalid++; continue; }
+    const overlap = Math.min(b, until) - Math.max(a, from);
+    if (overlap > 0) { overlapping++; clippedHours += overlap / 3600000; if (a < from) carryIn++; }
+    if (a < from || a >= until) continue;
+    starting++; startingHours += (b - a) / 3600000;
+    if (b > until) carryOut++;
+    const r1 = scheduledInstant(visit.roundedStartDate), r2 = scheduledInstant(visit.roundedEndDate);
+    if (!Number.isFinite(r1) || !Number.isFinite(r2) || r2 <= r1) missingRounded++;
+    else roundedHours += (r2 - r1) / 3600000;
+  }
+  const round = value => Math.round(value * 100) / 100;
+  return { available: invalid === 0, invalidRecords: invalid, overlappingVisits: overlapping, startingVisits: starting, carryInVisits: carryIn, carryOutVisits: carryOut, clippedScheduledHours: invalid ? null : round(clippedHours), startingScheduledHours: invalid ? null : round(startingHours), startingRoundedHours: invalid || missingRounded ? null : round(roundedHours), missingRoundedRecords: missingRounded };
+}
+export function calculateSchedulingDefaults(visits, schedules, start, { scheduleError = '', excludedCaregiverIds = [], caregiverClassError = '' } = {}) {
   if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
   const end = periodEnd(start, 'weekly'), from = zonedMidnight(start), until = zonedMidnight(addDays(end, 1));
-  const scheduleMap = new Map(), conflictingSchedules = new Set(), seen = new Map(), clients = new Set(), caregivers = new Set();
+  const scheduleMap = new Map(), conflictingSchedules = new Set(), seen = new Map(), clients = new Set(), caregivers = new Set(), excluded = new Set(excludedCaregiverIds.map(String)), excludedCaregivers = new Set();
   const reasons = Object.fromEntries(SCHEDULING_IDS.map(id => [id, new Set()]));
   const reviewRecords = Object.fromEntries(SCHEDULING_IDS.map(id => [id, new Map()]));
   const issue = (ids, message, recordId) => ids.forEach(id => {
@@ -393,7 +429,11 @@ export function calculateSchedulingDefaults(visits, schedules, start, { schedule
     if (overlap <= 0) continue;
     includedVisits++;
     if (v.clientId != null) clients.add(String(v.clientId)); else issue(['census'], 'Some scheduled visits are missing a client identifier.', id);
-    if (v.caregiverId != null) caregivers.add(String(v.caregiverId));
+    if (v.caregiverId != null) {
+      const caregiver = String(v.caregiverId);
+      if (excluded.has(caregiver)) excludedCaregivers.add(caregiver); else caregivers.add(caregiver);
+      if (caregiverClassError) issue(['active-caregivers'], caregiverClassError, id);
+    }
     else if (v.caregiverId === undefined) issue(['active-caregivers', 'payroll'], 'Some visits have unknown caregiver assignments.', id);
     const scheduleId = visitScheduleId(id), s = scheduleId == null ? null : scheduleMap.get(scheduleId);
     if (!s || conflictingSchedules.has(scheduleId)) {
@@ -416,7 +456,7 @@ export function calculateSchedulingDefaults(visits, schedules, start, { schedule
     }
   }
   const values = { billable: Math.round(billable * 100) / 100, payroll: Math.round(payroll * 100) / 100, census: clients.size, 'active-caregivers': caregivers.size };
-  return { payloadVersion: 2, cadence: 'weekly', start, end, method: 'scheduled-visits-v1', includedVisits, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], reviewVisitCount: new Set([...reviewRecords[id].values()].flatMap(records => [...records])).size, reviewReasons: [...reviewRecords[id]].map(([message, records]) => ({ message, visits: records.size })), method: 'scheduled-visits-v1' }])) };
+  return { payloadVersion: 3, cadence: 'weekly', start, end, method: 'scheduled-visits-v1', includedVisits, excludedCaregiverCount: excludedCaregivers.size, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], reviewVisitCount: new Set([...reviewRecords[id].values()].flatMap(records => [...records])).size, reviewReasons: [...reviewRecords[id]].map(([message, records]) => ({ message, visits: records.size })), method: id === 'active-caregivers' ? 'scheduled-caregivers-exclude-dnr-v1' : 'scheduled-visits-v1' }])) };
 }
 export function sourceOfHirePrefill(rows, touched, calculated, saved = false) {
   if (!calculated || calculated.blocked || touched || saved || rows.some(r => normalizeSourceName(r.name) !== '' || String(r.count ?? '') !== '')) return null;
@@ -446,7 +486,7 @@ export function retentionSources(values, defaults) {
 }
 export function schedulingSources(values, defaults) {
   if (!defaults?.configured) return {};
-  return Object.fromEntries(SCHEDULING_IDS.filter(id => values[id] && defaults.metrics?.[id]).map(id => [id, { source: !defaults.metrics[id].blocked && values[id].value === defaults.metrics[id].value ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: defaults.method }]));
+  return Object.fromEntries(SCHEDULING_IDS.filter(id => values[id] && defaults.metrics?.[id]).map(id => [id, { source: !defaults.metrics[id].blocked && values[id].value === defaults.metrics[id].value ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: defaults.metrics[id].method || defaults.method }]));
 }
 export function demoCaregivers() {
   const rows = [];
@@ -468,7 +508,8 @@ export function demoSchedulingDefaults(start) {
       visits.push({ id: 's=' + scheduleId + ':d=' + addDays(start, day), clientId: 1 + (day * 16 + n) % clientCount, caregiverId: n === 0 ? null : 1 + (day * 16 + n) % caregiverCount, scheduledStartDate: new Date(instant).toISOString(), scheduledEndDate: new Date(instant + 8 * 3600000).toISOString(), type: 'Hourly', removed: false });
     }
   }
-  return calculateSchedulingDefaults(visits, schedules, start);
+  const calculation = calculateSchedulingDefaults(visits, schedules, start, { excludedCaregiverIds: ['1'] });
+  return { ...calculation, caregiverClassFilter: { code: 'DNR', label: 'Exclude from all shift recommendations', verified: true, excluded: calculation.excludedCaregiverCount } };
 }
 export function validateConfig(config, previous = null) {
   if (!config || !Array.isArray(config.roles) || !Array.isArray(config.metrics) || config.metrics.length > 100 || config.roles.length !== 4) throw Error('Invalid configuration. Keep the four roles and at most 100 KPIs.');

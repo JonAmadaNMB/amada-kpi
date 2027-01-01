@@ -1,6 +1,6 @@
 # Amada Care Performance
 
-A dark, responsive KPI workspace for Amada Senior Care, North Myrtle Beach. Includes role dashboards, KPI entry, administration, animated charts, weekly averages, period details, CSV exports, JSON backups, and calculated recruiting/scheduling defaults from AxisCare. Version 1.4.2 retrieves billing/payroll settings directly by the schedule IDs referenced by dated visits and explains any unresolved defaults by field. All source code is included.
+A dark, responsive KPI workspace for Amada Senior Care, North Myrtle Beach. Includes role dashboards, KPI entry, administration, animated charts, weekly averages, period details, CSV exports, JSON backups, and calculated recruiting/scheduling defaults from AxisCare. Version 1.4.3 adds DNR exclusions, recovery and HTTP diagnostics for rejected schedule requests, and a comparison with the schedule readout. All source code is included.
 
 **Status:** Implemented and checked with automated tests. Not deployed or connected to your live AxisCare account. Live AxisCare access, Netlify storage and visual mobile/desktop browser checks still need to be verified after deployment. This environment blocked local HTTP hosting and browser access to local files, so no visual-browser verification is claimed.
 
@@ -163,7 +163,7 @@ Open **Enter KPIs → Scheduling → Weekly**, choose a completed Sunday–Satur
 | Billable hours | Scheduled hours from non-removed hourly visits eligible for billing under the linked schedule’s `doNotBill` setting. Includes open visits with no caregiver assigned. |
 | Payroll hours | Scheduled hours from non-removed hourly visits with an assigned caregiver and a linked schedule with `doNotPay = false`. |
 | Active client census | Distinct client IDs with at least one non-removed scheduled visit overlapping the reporting week, including open visits. |
-| Active caregivers · scheduled | Distinct assigned caregiver IDs on those visits, regardless of their current Active/Inactive label. |
+| Active caregivers · scheduled | Distinct assigned caregiver IDs on those visits, excluding current class code DNR; current Active/Inactive status is otherwise ignored. |
 | Active-caregiver goal | Exactly the active client census entered in the same weekly report. Missing census leaves the dynamic target unresolved. |
 
 The people counts use **scheduled participation during the week**, as requested. They do not count everyone currently marked Active. Several visits for one person count that person once. The caregiver KPI uses the latest reported weekly snapshot on the main dashboard, with an additional average of reported weekly values. Its dashed chart target follows each week’s own client census.
@@ -179,6 +179,54 @@ All defaults fill blank, untouched fields only. Saved values, zeroes, partial ra
 Scheduling has its own aggregate-only cache for each reporting week, lasting up to six hours. Refresh bypasses it. No visit, client or caregiver rows, names, coordinates, memos, rates or credentials are sent to the browser or stored in the KPI database. Saved provenance records whether submitted values match the available calculation. A referral-source label remains the separately requested exception and can contain a person’s name as entered in AxisCare.
 
 The implementation follows the official [Caregivers API](https://static.axiscare.com/api/documentation.html#/operations/get-api-caregivers), [Visits API](https://static.axiscare.com/api/documentation.html#/operations/get-api-visits), and [Schedules API](https://static.axiscare.com/api/documentation.html#/operations/get-api-schedules). Live responses and reconciliation with your agency reports still need verification after deployment.
+
+### Exclude DNR caregivers from active counts (version 1.4.3)
+
+The **Active caregivers · scheduled** KPI excludes any scheduled caregiver with the current AxisCare caregiver class code **DNR**, labeled **“Exclude from all shift recommendations.”** The code identifies this rule; a matching label on another class code does not qualify.
+
+The calculation is the number of distinct caregivers assigned to non-removed visits overlapping the reporting week, minus those currently in the DNR class. A caregiver with several visits is counted or excluded once. The goal still equals the same week’s active client census.
+
+This exclusion applies only to the active-caregiver count. Their visits still contribute to scheduled billable/payroll hours when otherwise eligible. Client census, hires, referral sources, time to hire and formal-termination retention calculations keep their existing rules.
+
+The server reads the complete paginated caregiver set filtered by `classCodes=DNR` without an Active-status filter. It uses the existing **Caregivers Read** permission and the caregiver API version setting. It temporarily retains the matching IDs to calculate exclusions, then stores and returns only aggregate counts. The status panel reports how many scheduled caregivers were excluded.
+
+If the class lookup is denied, fails, has unsafe/changed pagination or returns incomplete data, the active-caregiver default is withheld for review. A partially read DNR list is never treated as complete. Billable/payroll hours and client census can still fill independently when their own data is complete.
+
+Class membership reflects AxisCare **when refreshed**; historical class-change dates are not inferred. The same current DNR rule therefore applies when calculating an older report. Already-saved reports are preserved until you explicitly review and save them again. Saved calculation provenance distinguishes the new DNR-filtered method from earlier counts.
+
+**Rejected schedule requests and real-time reconciliation**
+
+A message saying that none of the referenced schedules could be retrieved, followed by **“AxisCare did not return complete schedules data”**, came from a non-200 upstream response. The new warning includes the HTTP status and the request mode (schedule ID or date range), without exposing the response body, IDs or credentials.
+
+Schedule-ID batches rejected with HTTP 400, 413, 414 or 422 are retried in smaller groups within the existing request/time limits. If ID-mode validation or server failures leave references unresolved, a bounded date-mode catalog request can recover matching schedule settings. Only records matching the actual dated-visit references are used. Permission and rate-limit failures do not trigger extra catalog requests. A successfully recovered result clears the resolved warning; missing settings keep the affected defaults withheld.
+
+The optional **Compare with the AxisCare readout** panel shows:
+
+- Visits overlapping the reporting week, which is the current KPI calculation scope.
+- Visits starting inside that week.
+- Carry-in visits from the prior week and starting visits extending into the next week.
+- Scheduled duration clipped to the week boundaries.
+- Full scheduled duration for visits starting within the week.
+- Rounded visit-duration hours for those starting visits, when the API supplies complete rounded start/end timestamps.
+
+This makes a one-visit difference at a week boundary visible without changing the saved KPI definitions or assuming the source of the difference. The comparison is informational; it does not populate financial totals from a duration-only figure. Hour values display two decimal places so quarter-hour figures remain exact.
+
+| AxisCare readout label | KPI reference |
+| --- | --- |
+| billable | Billable hours |
+| payable | Payroll hours |
+| scheduled | Separate planned-duration comparison |
+
+Confirm the same week and source filters when comparing. The comparison does not establish that the public API reproduces every agency-specific real-time report rule. Billable/payable eligibility must still be retrieved and reviewed. The DNR-filtered caregiver count can also be lower than the unfiltered caregiver readout.
+
+To apply:
+
+1. Merge and deploy the full updated project, including `server/axiscare-scheduling.mjs`, `public/domain.js`, `public/app.js` and `public/retention.css`, plus the updated package, tests and guide. Keep your logo, environment variables and `KPI_STORE_NAME`.
+2. Ensure the existing AxisCare token has **Caregivers Read**, in addition to Visits/Schedules Read. No new environment variable is required for the DNR rule.
+3. Reload the app and choose **Refresh from AxisCare** in the weekly Scheduling report. A new cache namespace bypasses earlier unfiltered calculations.
+4. Confirm the displayed DNR exclusion count. Existing entered values remain intact; use **Use calculated value** under Active caregivers to replace an old count, then save.
+
+The offline demo illustrates the rule with fictional class membership. Automated checks cover duplicate visits, current inactive DNR caregivers, matching by code rather than label, complete class pagination, failed/partial lookups, unchanged hour/client totals and saved-value preservation. Agency data must be checked after deployment.
 
 ### Missing billing/payroll settings and clearer review warnings (version 1.4.2)
 
@@ -391,6 +439,7 @@ Official deployment references checked during development:
 | Retention defaults do not load | Set the optional AxisCare variables and redeploy; check read access and the API token. Manual entry remains available. |
 | Unsupported scheduling pagination parameter / related 502 | Apply version 1.4.1, redeploy the backend, reload, then choose Refresh from AxisCare. No environment-variable changes are needed. |
 | Scheduling defaults say access denied | Ensure the token includes Visits Read and Schedules Read, update Netlify if the token changed, and redeploy. |
+| Active caregiver count needs a DNR review | Check Caregivers Read permission, refresh the class lookup, and review the field warning. Hour totals and client census use independent data. |
 | Scheduled hours stay blank but census fills | Deploy version 1.4.2 for direct schedule-ID lookups and a detailed status panel. If records remain unavailable, review the named reason and enter verified historical hours manually. |
 | Time to hire stays blank | Check interview/start dates for caregivers hired in that period. Missing or invalid pairs withhold the automatic average. |
 | Retention defaults say records need review | Correct missing/invalid hire or formal termination dates, then refresh. Affected defaults stay unchanged. |

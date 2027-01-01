@@ -19,3 +19,9 @@
 .scheduling-review-list{padding-left:18px;margin:9px 0;line-height:1.7}
 .scheduling-review-list li+li{margin-top:8px}
 .scheduling-review-list strong{color:#ffcf72}
+.schedule-comparison{border-top:1px solid #40506a;margin-top:12px;padding-top:10px}
+.schedule-comparison summary{color:#80dfff;cursor:pointer;font-weight:550}
+.schedule-comparison dl{margin:10px 0}
+.schedule-comparison dl>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;padding:7px 0;border-bottom:1px solid #26364d}
+.schedule-comparison dt{color:#c7d4e8}
+.schedule-comparison dd{margin:0;color:#f6f8ff;font-variant-numeric:tabular-nums;white-space:nowrap}

@@ -293,3 +293,26 @@ test('schedule status escapes custom KPI labels and provider warning text', asyn
   assert.match(html, /&lt;b&gt;Billable&lt;\/b&gt;/); assert.match(html, /&lt;script&gt;/);
   assert.doesNotMatch(html, /<script>|<b>Billable/);
 });
+test('the scheduling status explains the DNR exclusion without overwriting a saved caregiver count', async () => {
+  const result = scheduleDefaults(); result.metrics['active-caregivers'].value = 0;
+  result.caregiverClassFilter = { code: 'DNR', label: 'Exclude from all shift recommendations', verified: true, excluded: 1 };
+  const f = await fixture(async () => new Response(JSON.stringify(result)));
+  Object.assign(f.ui.state, { entryRole: 'scheduling', cadence: 'weekly', entryStart: '2024-04-07' });
+  f.fields.get('active-caregivers__value').value = '7';
+  f.ui.entryView(); await settle();
+  assert.match(f.node('#scheduling-status').innerHTML, /DNR class filter: 1 scheduled caregiver/);
+  assert.equal(f.fields.get('active-caregivers__value').value, '7');
+  assert.match(f.node('#calculated-info-active-caregivers').innerHTML, /Use calculated value/);
+});
+test('the readout comparison displays distinct visit/hour bases without changing entered KPI values', async () => {
+  const result = scheduleDefaults(); result.metrics.billable.blocked = true; result.metrics.billable.reasons = ['Schedule request returned HTTP 422.'];
+  result.comparison = { available: true, overlappingVisits: 3, startingVisits: 2, carryInVisits: 1, carryOutVisits: 1, clippedScheduledHours: 11, startingScheduledHours: 12, startingRoundedHours: 10.75, missingRoundedRecords: 0 };
+  const f = await fixture(async () => new Response(JSON.stringify(result)));
+  Object.assign(f.ui.state, { entryRole: 'scheduling', cadence: 'weekly', entryStart: '2024-04-07' });
+  f.fields.get('billable__value').value = '9.25'; f.fields.get('payroll__value').value = '10.5';
+  f.ui.entryView(); await settle();
+  const html = f.node('#scheduling-status').innerHTML;
+  assert.match(html, /Compare with the AxisCare readout/); assert.match(html, /Visits starting this week/);
+  assert.match(html, /12 hrs/); assert.match(html, /10.75 hrs/);
+  assert.equal(f.fields.get('billable__value').value, '9.25'); assert.equal(f.fields.get('payroll__value').value, '10.5');
+});

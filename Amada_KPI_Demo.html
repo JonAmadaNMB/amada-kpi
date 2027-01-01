@@ -31,6 +31,12 @@ input,textarea,select{color:#f3f6ff;background:#101827;border:1px solid #526079;
 .scheduling-review-list{padding-left:18px;margin:9px 0;line-height:1.7}
 .scheduling-review-list li+li{margin-top:8px}
 .scheduling-review-list strong{color:#ffcf72}
+.schedule-comparison{border-top:1px solid #40506a;margin-top:12px;padding-top:10px}
+.schedule-comparison summary{color:#80dfff;cursor:pointer;font-weight:550}
+.schedule-comparison dl{margin:10px 0}
+.schedule-comparison dl>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;padding:7px 0;border-bottom:1px solid #26364d}
+.schedule-comparison dt{color:#c7d4e8}
+.schedule-comparison dd{margin:0;color:#f6f8ff;font-variant-numeric:tabular-nums;white-space:nowrap}
 </style></head><body><div id="app"></div><div id="toast" role="status" aria-live="polite"></div><script type="module">const D = (() => {
 // Shared, dependency-free business rules. Calendar math uses UTC calendar dates;
 // today's date is always resolved in the agency's America/New_York timezone.
@@ -97,7 +103,7 @@ function timeToHireMetric(cadence = 'monthly') {
   return metric(timeToHireId(cadence), 'recruiting', `Average time to hire${cadence === 'weekly' ? ' · weekly' : ''}`, cadence, 'days', goal(null, 10), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total calendar days from interview to start', denominatorLabel: 'Caregivers hired in this period', description: 'For caregivers whose hire date falls in this report period, average start date minus interview date. Counts include later departures. Missing or invalid dates require review before applying the default.' });
 }
 function activeCaregiversMetric() {
-  return metric('active-caregivers', 'scheduling', 'Active caregivers · scheduled', 'weekly', 'count', goal(null, null, { dynamic: 'census', comparison: 'equal' }), { aggregation: 'latest', description: 'Unique caregivers assigned to non-removed visits overlapping this Sunday–Saturday week. Goal equals this same week’s active client census. Current Active/Inactive status is not used.' });
+  return metric('active-caregivers', 'scheduling', 'Active caregivers · scheduled', 'weekly', 'count', goal(null, null, { dynamic: 'census', comparison: 'equal' }), { aggregation: 'latest', description: 'Unique caregivers assigned to non-removed visits overlapping this Sunday–Saturday week, excluding caregivers with current AxisCare class code DNR (Exclude from all shift recommendations). Goal equals this same week’s active client census. Current Active/Inactive status is not used.' });
 }
 function weeklyHiringMetrics() {
   return [
@@ -121,11 +127,13 @@ function upgradeConfig(input) {
     if (m.numeratorLabel === 'Caregivers still active at milestone') m.numeratorLabel = 'Caregivers retained through the milestone';
     if (m.description === 'Only include hires who have reached this milestone. Use a new eligible cohort each month; do not repeatedly count the same hires.') m.description = 'Hires whose milestone falls in this reporting month. Formal termination dates determine retention; inactive status does not reduce it.';
   }
-  config.version = Math.max(4, config.version || 1);
+  const caregivers = config.metrics.find(m => m.id === 'active-caregivers');
+  if (caregivers?.description === 'Unique caregivers assigned to non-removed visits overlapping this Sunday–Saturday week. Goal equals this same week’s active client census. Current Active/Inactive status is not used.') caregivers.description = activeCaregiversMetric().description;
+  config.version = Math.max(5, config.version || 1);
   return config;
 }
 function defaultConfig() {
-  return { version: 4, roles: structuredClone(ROLES), metrics: [
+  return { version: 5, roles: structuredClone(ROLES), metrics: [
     metric('contacts', 'marketing', 'Contacts per day', 'weekly', 'contacts/day', goal(10, null, { stretch: 15 }), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total contacts', denominatorLabel: 'Working days', description: 'Average contacts per working day. Enter total contacts and days worked. 10 is the minimum; 15 is a stretch goal, so exceeding 15 still meets the goal.' }),
     metric('referrals', 'marketing', 'Referrals', 'weekly', 'count', goal(4)),
     metric('marketing-conversion', 'marketing', 'Assessment-to-sale conversion', 'weekly', 'percent', goal(75), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Assessments converted to sales', denominatorLabel: 'Assessments in the same cohort', description: 'Use the same assessment cohort in both counts. A zero denominator is not a 0% result.' }),
@@ -184,7 +192,7 @@ function status(value, g) {
 }
 function format(value, unit = 'count') {
   if (value == null || !Number.isFinite(value)) return '—';
-  const n = new Intl.NumberFormat('en-US', { maximumFractionDigits: unit === 'count' ? 0 : 1 }).format(value);
+  const n = new Intl.NumberFormat('en-US', { maximumFractionDigits: unit === 'count' ? 0 : unit === 'hours' ? 2 : 1 }).format(value);
   return n + (unit === 'percent' ? '%' : '');
 }
 function goalLabel(g, unit = 'count') {
@@ -398,10 +406,44 @@ function requiredScheduleIds(visits, start) {
   }
   return [...ids].sort();
 }
-function calculateSchedulingDefaults(visits, schedules, start, { scheduleError = '' } = {}) {
+function requiredCaregiverIds(visits, start) {
+  if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
+  const from = zonedMidnight(start), until = zonedMidnight(addDays(start, 7)), ids = new Set();
+  for (const visit of visits) {
+    if (visit.removed === true || visit.caregiverId == null) continue;
+    const a = scheduledInstant(visit.scheduledStartDate), b = scheduledInstant(visit.scheduledEndDate);
+    if (Number.isFinite(a) && Number.isFinite(b) && b > a && Math.min(b, until) > Math.max(a, from)) ids.add(String(visit.caregiverId));
+  }
+  return [...ids].sort();
+}
+function scheduleComparison(visits, start) {
+  if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
+  const from = zonedMidnight(start), until = zonedMidnight(addDays(start, 7)), seen = new Map();
+  let overlapping = 0, starting = 0, carryIn = 0, carryOut = 0, clippedHours = 0, startingHours = 0, roundedHours = 0, missingRounded = 0, invalid = 0;
+  for (const visit of visits) {
+    if (visit.removed === true) continue;
+    const id = String(visit.id ?? ''), signature = JSON.stringify(visit);
+    if (!id) { invalid++; continue; }
+    if (seen.has(id)) { if (seen.get(id) !== signature) invalid++; continue; }
+    seen.set(id, signature);
+    const a = scheduledInstant(visit.scheduledStartDate), b = scheduledInstant(visit.scheduledEndDate);
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) { invalid++; continue; }
+    const overlap = Math.min(b, until) - Math.max(a, from);
+    if (overlap > 0) { overlapping++; clippedHours += overlap / 3600000; if (a < from) carryIn++; }
+    if (a < from || a >= until) continue;
+    starting++; startingHours += (b - a) / 3600000;
+    if (b > until) carryOut++;
+    const r1 = scheduledInstant(visit.roundedStartDate), r2 = scheduledInstant(visit.roundedEndDate);
+    if (!Number.isFinite(r1) || !Number.isFinite(r2) || r2 <= r1) missingRounded++;
+    else roundedHours += (r2 - r1) / 3600000;
+  }
+  const round = value => Math.round(value * 100) / 100;
+  return { available: invalid === 0, invalidRecords: invalid, overlappingVisits: overlapping, startingVisits: starting, carryInVisits: carryIn, carryOutVisits: carryOut, clippedScheduledHours: invalid ? null : round(clippedHours), startingScheduledHours: invalid ? null : round(startingHours), startingRoundedHours: invalid || missingRounded ? null : round(roundedHours), missingRoundedRecords: missingRounded };
+}
+function calculateSchedulingDefaults(visits, schedules, start, { scheduleError = '', excludedCaregiverIds = [], caregiverClassError = '' } = {}) {
   if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
   const end = periodEnd(start, 'weekly'), from = zonedMidnight(start), until = zonedMidnight(addDays(end, 1));
-  const scheduleMap = new Map(), conflictingSchedules = new Set(), seen = new Map(), clients = new Set(), caregivers = new Set();
+  const scheduleMap = new Map(), conflictingSchedules = new Set(), seen = new Map(), clients = new Set(), caregivers = new Set(), excluded = new Set(excludedCaregiverIds.map(String)), excludedCaregivers = new Set();
   const reasons = Object.fromEntries(SCHEDULING_IDS.map(id => [id, new Set()]));
   const reviewRecords = Object.fromEntries(SCHEDULING_IDS.map(id => [id, new Map()]));
   const issue = (ids, message, recordId) => ids.forEach(id => {
@@ -427,7 +469,11 @@ function calculateSchedulingDefaults(visits, schedules, start, { scheduleError =
     if (overlap <= 0) continue;
     includedVisits++;
     if (v.clientId != null) clients.add(String(v.clientId)); else issue(['census'], 'Some scheduled visits are missing a client identifier.', id);
-    if (v.caregiverId != null) caregivers.add(String(v.caregiverId));
+    if (v.caregiverId != null) {
+      const caregiver = String(v.caregiverId);
+      if (excluded.has(caregiver)) excludedCaregivers.add(caregiver); else caregivers.add(caregiver);
+      if (caregiverClassError) issue(['active-caregivers'], caregiverClassError, id);
+    }
     else if (v.caregiverId === undefined) issue(['active-caregivers', 'payroll'], 'Some visits have unknown caregiver assignments.', id);
     const scheduleId = visitScheduleId(id), s = scheduleId == null ? null : scheduleMap.get(scheduleId);
     if (!s || conflictingSchedules.has(scheduleId)) {
@@ -450,7 +496,7 @@ function calculateSchedulingDefaults(visits, schedules, start, { scheduleError =
     }
   }
   const values = { billable: Math.round(billable * 100) / 100, payroll: Math.round(payroll * 100) / 100, census: clients.size, 'active-caregivers': caregivers.size };
-  return { payloadVersion: 2, cadence: 'weekly', start, end, method: 'scheduled-visits-v1', includedVisits, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], reviewVisitCount: new Set([...reviewRecords[id].values()].flatMap(records => [...records])).size, reviewReasons: [...reviewRecords[id]].map(([message, records]) => ({ message, visits: records.size })), method: 'scheduled-visits-v1' }])) };
+  return { payloadVersion: 3, cadence: 'weekly', start, end, method: 'scheduled-visits-v1', includedVisits, excludedCaregiverCount: excludedCaregivers.size, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], reviewVisitCount: new Set([...reviewRecords[id].values()].flatMap(records => [...records])).size, reviewReasons: [...reviewRecords[id]].map(([message, records]) => ({ message, visits: records.size })), method: id === 'active-caregivers' ? 'scheduled-caregivers-exclude-dnr-v1' : 'scheduled-visits-v1' }])) };
 }
 function sourceOfHirePrefill(rows, touched, calculated, saved = false) {
   if (!calculated || calculated.blocked || touched || saved || rows.some(r => normalizeSourceName(r.name) !== '' || String(r.count ?? '') !== '')) return null;
@@ -480,7 +526,7 @@ function retentionSources(values, defaults) {
 }
 function schedulingSources(values, defaults) {
   if (!defaults?.configured) return {};
-  return Object.fromEntries(SCHEDULING_IDS.filter(id => values[id] && defaults.metrics?.[id]).map(id => [id, { source: !defaults.metrics[id].blocked && values[id].value === defaults.metrics[id].value ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: defaults.method }]));
+  return Object.fromEntries(SCHEDULING_IDS.filter(id => values[id] && defaults.metrics?.[id]).map(id => [id, { source: !defaults.metrics[id].blocked && values[id].value === defaults.metrics[id].value ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: defaults.metrics[id].method || defaults.method }]));
 }
 function demoCaregivers() {
   const rows = [];
@@ -502,7 +548,8 @@ function demoSchedulingDefaults(start) {
       visits.push({ id: 's=' + scheduleId + ':d=' + addDays(start, day), clientId: 1 + (day * 16 + n) % clientCount, caregiverId: n === 0 ? null : 1 + (day * 16 + n) % caregiverCount, scheduledStartDate: new Date(instant).toISOString(), scheduledEndDate: new Date(instant + 8 * 3600000).toISOString(), type: 'Hourly', removed: false });
     }
   }
-  return calculateSchedulingDefaults(visits, schedules, start);
+  const calculation = calculateSchedulingDefaults(visits, schedules, start, { excludedCaregiverIds: ['1'] });
+  return { ...calculation, caregiverClassFilter: { code: 'DNR', label: 'Exclude from all shift recommendations', verified: true, excluded: calculation.excludedCaregiverCount } };
 }
 function validateConfig(config, previous = null) {
   if (!config || !Array.isArray(config.roles) || !Array.isArray(config.metrics) || config.metrics.length > 100 || config.roles.length !== 4) throw Error('Invalid configuration. Keep the four roles and at most 100 KPIs.');
@@ -607,7 +654,7 @@ function buildDemo() {
   return { schemaVersion: 1, config, entries, configRevision: null };
 }
 
-return { TZ, today, iso, date, addDays, monthStart, shiftMonth, monthEnd, weekStart, firstMonday, periodEnd, dueDate, shortDate, longDate, monthLabel, latestDue, presetRange, periods, ROLES, RETENTION_IDS, MAX_SOURCE_CHANNELS, MAX_SOURCE_NAME_LENGTH, hiringFieldIds, timeToHireId, SCHEDULING_IDS, timeToHireMetric, activeCaregiversMetric, weeklyHiringMetrics, monthlyRetentionMetric, upgradeConfig, defaultConfig, entryKey, numeric, resolvedGoal, status, format, goalLabel, summary, validCalendarDate, retentionMilestone, calculateMonthlyRetention, retentionPrefill, normalizeSourceName, referralSourceLabel, calculateHiring, calculateMonthlyHiring, calculateWeeklyHiringDefaults, calculateRecruitingDefaults, calculateTimeToHire, zonedMidnight, visitScheduleId, requiredScheduleIds, calculateSchedulingDefaults, sourceOfHirePrefill, sourceListsMatch, retentionSources, schedulingSources, demoCaregivers, demoSchedulingDefaults, validateConfig, validateEntry, buildDemo };
+return { TZ, today, iso, date, addDays, monthStart, shiftMonth, monthEnd, weekStart, firstMonday, periodEnd, dueDate, shortDate, longDate, monthLabel, latestDue, presetRange, periods, ROLES, RETENTION_IDS, MAX_SOURCE_CHANNELS, MAX_SOURCE_NAME_LENGTH, hiringFieldIds, timeToHireId, SCHEDULING_IDS, timeToHireMetric, activeCaregiversMetric, weeklyHiringMetrics, monthlyRetentionMetric, upgradeConfig, defaultConfig, entryKey, numeric, resolvedGoal, status, format, goalLabel, summary, validCalendarDate, retentionMilestone, calculateMonthlyRetention, retentionPrefill, normalizeSourceName, referralSourceLabel, calculateHiring, calculateMonthlyHiring, calculateWeeklyHiringDefaults, calculateRecruitingDefaults, calculateTimeToHire, zonedMidnight, visitScheduleId, requiredScheduleIds, requiredCaregiverIds, scheduleComparison, calculateSchedulingDefaults, sourceOfHirePrefill, sourceListsMatch, retentionSources, schedulingSources, demoCaregivers, demoSchedulingDefaults, validateConfig, validateEntry, buildDemo };
 })();
 const BRAND_LOGO = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MDAiIGhlaWdodD0iMTUwIiB2aWV3Qm94PSIwIDAgNjAwIDE1MCI+PHRleHQgeD0iMCIgeT0iOTIiIGZpbGw9IiNmZmYiIGZvbnQtZmFtaWx5PSJHZW9yZ2lhLHNlcmlmIiBmb250LXNpemU9Ijk1IiBsZXR0ZXItc3BhY2luZz0iMTMiPkFNQURBPC90ZXh0Pjx0ZXh0IHg9IjUiIHk9IjEzMyIgZmlsbD0iI2ZmNWJhOSIgZm9udC1mYW1pbHk9IkFyaWFsLHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMjQiIGxldHRlci1zcGFjaW5nPSIxNyI+U0VOSU9SIENBUkU8L3RleHQ+PC9zdmc+Cg==";
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -805,7 +852,7 @@ function retentionPanel() {
 }
 function schedulingPanel() {
   if (state.entryRole !== 'scheduling' || state.cadence !== 'weekly') return '';
-  return `<section class="retention-panel" aria-label="Automatic scheduling defaults"><div class="retention-panel-title">${icon('refresh')}<strong>Weekly schedule defaults</strong><button type="button" class="text-button" data-action="refresh-scheduling" id="refresh-scheduling">Refresh from ${state.demo ? 'sample records' : 'AxisCare'}</button></div><p>Counts use people with non-removed scheduled visits in this week. Billable hours include open billable visits; payroll hours require an assigned caregiver. Hours use scheduled times and the schedule settings currently available in AxisCare. Review billing and payroll adjustments before saving.</p><div id="scheduling-status" role="status" aria-live="polite">Loading schedule defaults…</div></section>`;
+  return `<section class="retention-panel" aria-label="Automatic scheduling defaults"><div class="retention-panel-title">${icon('refresh')}<strong>Weekly schedule defaults</strong><button type="button" class="text-button" data-action="refresh-scheduling" id="refresh-scheduling">Refresh from ${state.demo ? 'sample records' : 'AxisCare'}</button></div><p>Counts use people with non-removed scheduled visits in this week. The active-caregiver count excludes class DNR (Exclude from all shift recommendations). Billable hours include open billable visits; payroll hours require an assigned caregiver. Hours use scheduled times and the schedule settings currently available in AxisCare. Review billing and payroll adjustments before saving.</p><div id="scheduling-status" role="status" aria-live="polite">Loading schedule defaults…</div></section>`;
 }
 function entryWeeklyAverages() {
   if (state.cadence !== 'weekly') return '';
@@ -936,11 +983,19 @@ function updateDynamicGoals() {
     if (label) label.textContent = 'Goal: ' + D.goalLabel(D.resolvedGoal(m, { goals: old?.goals, values }), m.unit);
   }
 }
+function scheduleComparisonView(comparison) {
+  if (!comparison) return '';
+  if (!comparison.available) return `<p>Visit-scope comparison needs valid scheduled dates for ${D.format(comparison.invalidRecords)} record(s).</p>`;
+  const rows = [['Visits overlapping this week', comparison.overlappingVisits, 'count'], ['Visits starting this week', comparison.startingVisits, 'count'], ['Carry-in visits from the previous week', comparison.carryInVisits, 'count'], ['Starting visits extending into next week', comparison.carryOutVisits, 'count'], ['Scheduled hours inside week boundaries', comparison.clippedScheduledHours, 'hours'], ['Full scheduled hours for visits starting this week', comparison.startingScheduledHours, 'hours'], ['Rounded visit-duration hours for starting visits', comparison.startingRoundedHours, 'hours']];
+  return `<details class="schedule-comparison"><summary>Compare with the AxisCare readout</summary><dl>${rows.map(([label, value, unit]) => `<div><dt>${label}</dt><dd>${D.format(value, unit)}${unit === 'hours' && value != null ? ' hrs' : ''}</dd></div>`).join('')}</dl><p>These figures compare visit dates and durations. Billable and payable totals also depend on their eligibility settings.${comparison.missingRoundedRecords ? ` Rounded duration is unavailable for ${D.format(comparison.missingRoundedRecords)} starting visit(s).` : ''}</p></details>`;
+}
 function schedulingStatus(defaults, metrics) {
   const stamp = new Date(defaults.calculatedAt).toLocaleString('en-US', { timeZone: D.TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const blocked = metrics.filter(m => defaults.metrics?.[m.id]?.blocked), available = metrics.filter(m => defaults.metrics?.[m.id] && !defaults.metrics[m.id].blocked);
   const lookup = defaults.scheduleLookup;
-  return `<p>${defaults.source === 'AxisCare' ? 'AxisCare' : 'Sample records'} calculated ${esc(stamp)} ET from ${D.format(defaults.includedVisits)} scheduled visits.${lookup ? ` Found ${D.format(lookup.found)} of ${D.format(lookup.requested)} referenced schedules.` : ''}</p>${blocked.length ? `<p class="retention-warning"><strong>Needs review: ${blocked.map(m => esc(m.name)).join(', ')}.</strong></p><ul class="scheduling-review-list">${blocked.map(m => { const c = defaults.metrics[m.id]; return `<li><strong>${esc(m.name)}${c.reviewVisitCount ? ` · ${D.format(c.reviewVisitCount)} visit record${c.reviewVisitCount === 1 ? '' : 's'}` : ''}:</strong> ${esc(c.reasons?.join(' ') || 'A complete calculated default is unavailable.')}</li>`; }).join('')}</ul>` : '<p>Blank, untouched fields have been filled where a default is available.</p>'}${available.length ? `<p>Available calculated defaults: ${available.map(m => esc(m.name)).join(', ')}.</p>` : ''}<p>${blocked.length ? 'Affected fields keep your saved or entered values. Enter verified hours manually if a schedule remains unavailable. ' : ''}Review and save to update your KPI cards.</p>`;
+  const classFilter = defaults.caregiverClassFilter;
+  const classNote = metrics.some(m => m.id === 'active-caregivers') && classFilter?.code === 'DNR' ? `<p>${classFilter.verified ? 'DNR class filter: ' + D.format(classFilter.excluded) + ' scheduled caregiver(s) excluded from the active count.' : 'DNR class membership could not be verified; review the active-caregiver field.'}</p>` : '';
+  return `<p>${defaults.source === 'AxisCare' ? 'AxisCare' : 'Sample records'} calculated ${esc(stamp)} ET from ${D.format(defaults.includedVisits)} visits overlapping this reporting week.${lookup ? ` Found ${D.format(lookup.found)} of ${D.format(lookup.requested)} referenced schedules.` : ''}</p>${blocked.length ? `<p class="retention-warning"><strong>Needs review: ${blocked.map(m => esc(m.name)).join(', ')}.</strong></p><ul class="scheduling-review-list">${blocked.map(m => { const c = defaults.metrics[m.id]; return `<li><strong>${esc(m.name)}${c.reviewVisitCount ? ` · ${D.format(c.reviewVisitCount)} visit record${c.reviewVisitCount === 1 ? '' : 's'}` : ''}:</strong> ${esc(c.reasons?.join(' ') || 'A complete calculated default is unavailable.')}</li>`; }).join('')}</ul>` : '<p>Blank, untouched fields have been filled where a default is available.</p>'}${available.length ? `<p>Available calculated defaults: ${available.map(m => esc(m.name)).join(', ')}.</p>` : ''}${classNote}${scheduleComparisonView(defaults.comparison)}<p>${blocked.length ? 'Affected fields keep your saved or entered values. Enter verified values manually for any fields that remain unavailable. ' : ''}Review and save to update your KPI cards.</p>`;
 }
 async function loadSchedulingDefaults({ refresh = false } = {}) {
   if (state.tab !== 'entry' || state.entryRole !== 'scheduling' || state.cadence !== 'weekly') return;
