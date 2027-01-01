@@ -1,21 +1,28 @@
 import { addDays, calculateSchedulingDefaults, periodEnd, today, validCalendarDate, weekStart } from '../public/domain.js';
 import { AxisCareError, axisCareConfigured } from './axiscare.mjs';
 const VERSION = '2023-10-01'; // Visits and Schedules document this version separately from Caregivers.
-export const schedulingCacheKey = (env, start) => 'scheduling-defaults/v1/' + env.AXISCARE_SITE_NUMBER + '/' + VERSION + '/' + start;
+export const schedulingCacheKey = (env, start) => 'scheduling-defaults/v2/' + env.AXISCARE_SITE_NUMBER + '/' + VERSION + '/' + start;
+// Pagination query fields belong to AxisCare. Preserve their names, order and
+// opaque values; only populated record filters or changed dates alter our scope.
+const scopeFilters = new Set(['assigned', 'verified', 'clientids', 'caregiverids', 'scheduleids', 'visitids', 'clientadminids', 'clientadminusernames', 'clientclasscodes', 'clientclasslabels', 'caregiveradminids', 'caregiveradminusernames', 'caregiverclasscodes', 'caregiverclasslabels', 'regionids', 'regionnames', 'servicecode', 'servicedescription', 'servicedefinition', 'updatedsincedate', 'requestedsensitivefields', 'statuses', 'filter', 'filters']);
 async function readCollection({ env, collection, query, fetchImpl, prune, deadline }) {
   const origin = 'https://' + env.AXISCARE_SITE_NUMBER + '.axiscare.com', path = '/api/' + collection;
   let next = new URL(path + '?' + new URLSearchParams(query), origin);
   const rows = [], seen = new Set();
   for (let page = 0; next; page++) {
     if (page >= 100 || Date.now() > deadline) throw new AxisCareError('AxisCare returned too much scheduling data. No partial defaults were applied.');
-    if (next.origin !== origin || next.pathname !== path || next.username || next.password || seen.has(next.href)) throw new AxisCareError('AxisCare returned unsafe or repeating scheduling pagination. No partial defaults were applied.');
-    // Follow pagination tokens, but never accept narrowed filters or another date window.
+    if (next.origin !== origin || next.pathname !== path || next.username || next.password) throw new AxisCareError('AxisCare returned unsafe scheduling pagination. No partial defaults were applied.');
+    // Compare a canonical copy for repeat detection without rewriting the URL
+    // sent to AxisCare. Continuation values may be opaque or order-sensitive.
+    const pageKey = new URL(next.href); pageKey.hash = ''; pageKey.searchParams.sort();
+    if (seen.has(pageKey.href)) throw new AxisCareError('AxisCare returned repeating scheduling pagination. No partial defaults were applied.');
     for (const [key, value] of next.searchParams) {
-      if (!['startDate', 'endDate', 'pageToken'].includes(key)) throw new AxisCareError('AxisCare returned an unsupported scheduling pagination parameter. No partial defaults were used.');
-      if (['startDate', 'endDate'].includes(key) && value !== query[key]) throw new AxisCareError('AxisCare changed the reporting date window during pagination.');
-      if (['clientIds', 'caregiverIds', 'assigned', 'verified', 'scheduleIds', 'serviceCode', 'serviceDescription', 'requestedSensitiveFields'].includes(key)) throw new AxisCareError('AxisCare narrowed the scheduling results during pagination.');
+      const name = key.replace(/\[\]$/, '').toLowerCase();
+      const dateField = name === 'startdate' ? 'startDate' : name === 'enddate' ? 'endDate' : null;
+      if (dateField && value.trim() && value !== query[dateField]) throw new AxisCareError('AxisCare changed the reporting date window during pagination.');
+      if (scopeFilters.has(name) && value.trim()) throw new AxisCareError('AxisCare narrowed the scheduling results during pagination.');
     }
-    seen.add(next.href);
+    seen.add(pageKey.href);
     let response;
     try {
       response = await fetchImpl(next.href, { headers: { Accept: 'application/json', Authorization: 'Bearer ' + env.AXISCARE_API_TOKEN.trim(), 'X-AxisCare-Api-Version': VERSION }, redirect: 'error', signal: AbortSignal.timeout(Math.min(8000, Math.max(1, deadline - Date.now()))) });
