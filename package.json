@@ -1,6 +1,6 @@
 {
   "name": "amada-care-performance",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22" },
@@ -8,7 +8,7 @@
     "demo": "node scripts/dev.mjs",
     "build": "node scripts/build.mjs",
     "test": "node --test tests/*.test.mjs",
-    "check": "node --check public/app.js && node --check public/domain.js && node --check server/api-core.mjs && node --check server/axiscare.mjs && node --check server/axiscare-scheduling.mjs && node --check netlify/functions/api.mjs && npm test && npm run build"
+    "check": "node --check public/app.js && node --check public/domain.js && node --check server/api-core.mjs && node --check server/axiscare.mjs && node --check server/axiscare-scheduling.mjs && node --check server/axiscare-visit-settings.mjs && node --check netlify/functions/api.mjs && npm test && npm run build"
   },
   "dependencies": { "@netlify/blobs": "11.1.9" }
 }

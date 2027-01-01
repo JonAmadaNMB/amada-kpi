@@ -60,8 +60,8 @@ export const hiringFieldIds = cadence => cadence === 'weekly' ? { hired: 'hired-
 export const timeToHireId = cadence => cadence === 'weekly' ? 'time-to-hire-weekly' : 'time-to-hire';
 export const TIME_TO_HIRE_METHOD = 'interview-to-start-started-exclude-dnr-v2';
 export const SCHEDULING_IDS = ['billable', 'payroll', 'census', 'active-caregivers'];
-export const SCHEDULING_METHOD = 'scheduled-shift-start-v2';
-const BILLABLE_DESCRIPTION = 'Full scheduled hours for eligible visits starting in this Sunday–Saturday week, including open billable visits and hours after Saturday midnight. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.';
+export const SCHEDULING_METHOD = 'scheduled-shift-start-visit-flags-v3';
+const BILLABLE_DESCRIPTION = 'Full scheduled hours for eligible visits starting in this Sunday–Saturday week, including open billable visits and hours after Saturday midnight. Uses explicit visit eligibility when available, otherwise linked schedule settings. Standalone visits require their own eligibility flags. Review adjustments before saving.';
 export function timeToHireMetric(cadence = 'monthly') {
   return metric(timeToHireId(cadence), 'recruiting', `Average time to hire${cadence === 'weekly' ? ' · weekly' : ''}`, cadence, 'days', goal(null, 10), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total calendar days from interview to start', denominatorLabel: 'Hires in this period with a start date, excluding DNR', description: 'For caregivers hired in this report period who have a start date and do not have current class code DNR, average start date minus interview date. Excludes caregivers without a start date from both total days and caregiver count. Includes later departures. Invalid dates or unverified classes require review.' });
 }
@@ -99,7 +99,7 @@ export function upgradeConfig(input) {
   const caregivers = config.metrics.find(m => m.id === 'active-caregivers');
   if (caregivers?.description === 'Unique caregivers assigned to non-removed visits overlapping this Sunday–Saturday week. Goal equals this same week’s active client census. Current Active/Inactive status is not used.') caregivers.description = activeCaregiversMetric().description;
   const billable = config.metrics.find(m => m.id === 'billable');
-  if (billable?.description === 'Scheduled visit hours eligible for billing, including open visits. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.') billable.description = BILLABLE_DESCRIPTION;
+  if (['Scheduled visit hours eligible for billing, including open visits. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.', 'Full scheduled hours for eligible visits starting in this Sunday–Saturday week, including open billable visits and hours after Saturday midnight. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.'].includes(billable?.description)) billable.description = BILLABLE_DESCRIPTION;
   config.version = Math.max(5, config.version || 1);
   return config;
 }
@@ -370,7 +370,7 @@ export function zonedMidnight(day, timeZone = TZ) {
   throw Error('Calendar boundary could not be resolved.');
 }
 export function visitScheduleId(id) { return String(id).match(/(?:^|:)s=(\d+)(?=:|$)/)?.[1]?.replace(/^0+(?=\d)/, '') ?? null; }
-function scheduledInstant(value) {
+export function scheduledInstant(value) {
   if (typeof value !== 'string' || !validCalendarDate(value.slice(0, 10)) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return NaN;
   return Date.parse(value);
 }
@@ -380,9 +380,24 @@ export function requiredScheduleIds(visits, start) {
   for (const visit of visits) {
     if (visit.removed === true) continue;
     const a = scheduledInstant(visit.scheduledStartDate), b = scheduledInstant(visit.scheduledEndDate), id = visitScheduleId(visit.id);
-    if (id != null && Number.isFinite(a) && Number.isFinite(b) && b > a && a >= from && a < until) ids.add(id);
+    const needsFlags = typeof visit.doNotBill !== 'boolean' || visit.caregiverId != null && typeof visit.doNotPay !== 'boolean';
+    if (needsFlags && id != null && id !== '0' && Number.isFinite(a) && Number.isFinite(b) && b > a && a >= from && a < until) ids.add(id);
   }
   return [...ids].sort();
+}
+export function requiredStandaloneVisits(visits, start) {
+  if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
+  const from = zonedMidnight(start), until = zonedMidnight(addDays(start, 7)), rows = new Map();
+  for (const visit of visits) {
+    if (visit.removed === true || visitScheduleId(visit.id) !== '0') continue;
+    const match = String(visit.id).match(/^v=(\d+):s=0+:d=(\d{4}-\d{2}-\d{2})$/);
+    if (!match || !/[1-9]/.test(match[1]) || !validCalendarDate(match[2])) continue;
+    const a = scheduledInstant(visit.scheduledStartDate), b = scheduledInstant(visit.scheduledEndDate);
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a || a < from || a >= until) continue;
+    if (typeof visit.doNotBill === 'boolean' && (visit.caregiverId == null || typeof visit.doNotPay === 'boolean')) continue;
+    if (!rows.has(visit.id)) rows.set(visit.id, visit);
+  }
+  return [...rows.values()];
 }
 export function requiredCaregiverIds(visits, start) {
   if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
@@ -418,10 +433,16 @@ export function scheduleComparison(visits, start) {
   const round = value => Math.round(value * 100) / 100;
   return { available: invalid === 0, invalidRecords: invalid, overlappingVisits: overlapping, startingVisits: starting, carryInVisits: carryIn, carryOutVisits: carryOut, clippedScheduledHours: invalid ? null : round(clippedHours), startingScheduledHours: invalid ? null : round(startingHours), startingRoundedHours: invalid || missingRounded ? null : round(roundedHours), missingRoundedRecords: missingRounded };
 }
-export function calculateSchedulingDefaults(visits, schedules, start, { scheduleError = '', excludedCaregiverIds = [], caregiverClassError = '' } = {}) {
+export function calculateSchedulingDefaults(visits, schedules, start, { scheduleError = '', excludedCaregiverIds = [], caregiverClassError = '', visitSettings = [], visitSettingsErrors = {} } = {}) {
   if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
   const end = periodEnd(start, 'weekly'), from = zonedMidnight(start), until = zonedMidnight(addDays(end, 1));
   const scheduleMap = new Map(), conflictingSchedules = new Set(), seen = new Map(), clients = new Set(), caregivers = new Set(), excluded = new Set(excludedCaregiverIds.map(String)), excludedCaregivers = new Set();
+  const detailMap = new Map(), conflictingDetails = new Set();
+  const standaloneEligibility = { visits: 0, billingFlagsAvailable: 0, assignedVisits: 0, payrollFlagsAvailable: 0 };
+  for (const row of visitSettings) {
+    if (detailMap.has(row.id) && JSON.stringify(detailMap.get(row.id)) !== JSON.stringify(row)) conflictingDetails.add(row.id);
+    detailMap.set(row.id, row);
+  }
   const reasons = Object.fromEntries(SCHEDULING_IDS.map(id => [id, new Set()]));
   const reviewRecords = Object.fromEntries(SCHEDULING_IDS.map(id => [id, new Map()]));
   const issue = (ids, message, recordId) => ids.forEach(id => {
@@ -459,32 +480,36 @@ export function calculateSchedulingDefaults(visits, schedules, start, { schedule
     if (a < from || a >= until) continue;
     hourVisits++;
     if (v.caregiverId === undefined) issue(['payroll'], 'Some visits have unknown caregiver assignments.', id);
-    const scheduleId = visitScheduleId(id), s = scheduleId == null ? null : scheduleMap.get(scheduleId);
-    if (!s || conflictingSchedules.has(scheduleId)) {
-      if (!s && (scheduleId === '0' || scheduleId == null)) {
-        const message = scheduleId === '0' ? 'Some starting visits have a zero schedule reference, and AxisCare did not return matching billing/payroll settings.' : 'Some starting visits do not have a readable schedule reference, so their billing/payroll settings cannot be matched.';
-        issue(v.caregiverId != null ? ['billable', 'payroll'] : ['billable'], message, id);
+    const scheduleId = visitScheduleId(id), standalone = scheduleId === '0';
+    const parent = scheduleId != null && !standalone ? scheduleMap.get(scheduleId) : null;
+    const detail = detailMap.get(id);
+    if (standalone) { standaloneEligibility.visits++; if (v.caregiverId != null) standaloneEligibility.assignedVisits++; }
+    for (const [field, flag] of [['billable', 'doNotBill'], ['payroll', 'doNotPay']]) {
+      if (field === 'payroll' && v.caregiverId == null) continue;
+      const fromList = typeof v[flag] === 'boolean', fromDetail = typeof detail?.[flag] === 'boolean';
+      if (conflictingDetails.has(id) || fromList && fromDetail && v[flag] !== detail[flag]) {
+        issue([field], 'Visit-level billing/payroll settings changed or conflict. Refresh and review the affected hours.', id); continue;
       }
-      issue(['billable'], scheduleError || (conflictingSchedules.has(scheduleId) ? 'A referenced schedule has conflicting billing settings.' : 'Billing settings could not be retrieved for every referenced schedule. Some historical or inactive-client schedules may be unavailable.'), id);
-      if (v.caregiverId != null) issue(['payroll'], scheduleError || (conflictingSchedules.has(scheduleId) ? 'A referenced schedule has conflicting payroll settings.' : 'Payroll settings could not be retrieved for every referenced schedule. Some historical or inactive-client schedules may be unavailable.'), id);
-      continue;
-    }
-    const hourly = v.type === 'Hourly' && (!s.type || s.type === 'Hourly');
-    if (typeof s.doNotBill !== 'boolean') issue(['billable'], 'Some schedules do not expose a do-not-bill setting.', id);
-    else if (!s.doNotBill) {
-      if (!hourly) issue(['billable'], 'Non-hourly or unrecognized visit types need manual review before they can be expressed as billable hours.', id);
-      else billable += (b - a) / 3600000;
-    }
-    if (v.caregiverId != null) {
-      if (typeof s.doNotPay !== 'boolean') issue(['payroll'], 'Some schedules do not expose a do-not-pay setting.', id);
-      else if (!s.doNotPay) {
-        if (!hourly) issue(['payroll'], 'Non-hourly or unrecognized visit types need manual review before they can be expressed as payroll hours.', id);
-        else payroll += (b - a) / 3600000;
+      // Explicit visit flags override parent settings. A reference of zero has
+      // no usable parent: only an actual boolean on this visit is sufficient.
+      const direct = fromList || fromDetail;
+      const setting = fromList ? v[flag] : fromDetail ? detail[flag] : !conflictingSchedules.has(scheduleId) ? parent?.[flag] : undefined;
+      if (typeof setting !== 'boolean') {
+        let message;
+        if (standalone) message = 'Standalone visits (zero schedule reference) do not expose an explicit ' + (field === 'billable' ? 'do-not-bill' : 'do-not-pay') + ' flag in the AxisCare read response. Their ' + (field === 'billable' ? 'billable' : 'payroll') + ' hours require verified manual totals or additional data from AxisCare.' + (visitSettingsErrors[id] ? ' ' + visitSettingsErrors[id] : '');
+        else if (scheduleId == null) message = 'Some starting visits do not have a readable schedule reference, so their billing/payroll settings cannot be matched.';
+        else message = scheduleError || (conflictingSchedules.has(scheduleId) ? 'A referenced schedule has conflicting ' + (field === 'billable' ? 'billing' : 'payroll') + ' settings.' : parent ? 'Some schedules do not expose a ' + (field === 'billable' ? 'do-not-bill' : 'do-not-pay') + ' setting.' : (field === 'billable' ? 'Billing' : 'Payroll') + ' settings could not be retrieved for every referenced schedule. Some historical or inactive-client schedules may be unavailable.');
+        issue([field], message, id); continue;
       }
+      if (standalone) standaloneEligibility[field === 'billable' ? 'billingFlagsAvailable' : 'payrollFlagsAvailable']++;
+      if (setting) continue;
+      const hourly = v.type === 'Hourly' && (direct || !parent?.type || parent.type === 'Hourly');
+      if (!hourly) { issue([field], 'Non-hourly or unrecognized visit types need manual review before they can be expressed as ' + (field === 'billable' ? 'billable' : 'payroll') + ' hours.', id); continue; }
+      if (field === 'billable') billable += (b - a) / 3600000; else payroll += (b - a) / 3600000;
     }
   }
   const values = { billable: Math.round(billable * 100) / 100, payroll: Math.round(payroll * 100) / 100, census: clients.size, 'active-caregivers': caregivers.size };
-  return { payloadVersion: 4, cadence: 'weekly', start, end, method: SCHEDULING_METHOD, includedVisits, hourVisits, excludedCaregiverCount: excludedCaregivers.size, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], reviewVisitCount: new Set([...reviewRecords[id].values()].flatMap(records => [...records])).size, reviewReasons: [...reviewRecords[id]].map(([message, records]) => ({ message, visits: records.size })), method: ['billable', 'payroll'].includes(id) ? SCHEDULING_METHOD : id === 'active-caregivers' ? 'scheduled-caregivers-exclude-dnr-v1' : 'scheduled-visits-v1' }])) };
+  return { payloadVersion: 5, cadence: 'weekly', start, end, method: SCHEDULING_METHOD, includedVisits, hourVisits, standaloneEligibility, excludedCaregiverCount: excludedCaregivers.size, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], reviewVisitCount: new Set([...reviewRecords[id].values()].flatMap(records => [...records])).size, reviewReasons: [...reviewRecords[id]].map(([message, records]) => ({ message, visits: records.size })), method: ['billable', 'payroll'].includes(id) ? SCHEDULING_METHOD : id === 'active-caregivers' ? 'scheduled-caregivers-exclude-dnr-v1' : 'scheduled-visits-v1' }])) };
 }
 export function sourceOfHirePrefill(rows, touched, calculated, saved = false) {
   if (!calculated || calculated.blocked || touched || saved || rows.some(r => normalizeSourceName(r.name) !== '' || String(r.count ?? '') !== '')) return null;

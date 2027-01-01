@@ -1,7 +1,8 @@
 import { addDays, calculateSchedulingDefaults, requiredScheduleIds, requiredCaregiverIds, scheduleComparison, periodEnd, today, validCalendarDate, weekStart, SCHEDULING_METHOD } from '../public/domain.js';
 import { AxisCareError, axisCareConfigured } from './axiscare.mjs';
+import { readStandaloneVisitSettings } from './axiscare-visit-settings.mjs';
 const VERSION = '2023-10-01'; // Visits and Schedules document this version separately from Caregivers.
-export const schedulingCacheKey = (env, start) => 'scheduling-defaults/v5/' + env.AXISCARE_SITE_NUMBER + '/' + VERSION + '/exclude-dnr/shift-start/' + start;
+export const schedulingCacheKey = (env, start) => 'scheduling-defaults/v6/' + env.AXISCARE_SITE_NUMBER + '/' + VERSION + '/exclude-dnr/shift-start/' + start;
 // Pagination query fields belong to AxisCare. Preserve their names, order and
 // opaque values; only populated record filters or changed dates alter our scope.
 const scopeFilters = new Set(['assigned', 'verified', 'clientids', 'caregiverids', 'scheduleids', 'visitids', 'classcodes', 'classlabels', 'clientadminids', 'clientadminusernames', 'clientclasscodes', 'clientclasslabels', 'caregiveradminids', 'caregiveradminusernames', 'caregiverclasscodes', 'caregiverclasslabels', 'regionids', 'regionnames', 'servicecode', 'servicedescription', 'servicedefinition', 'updatedsincedate', 'requestedsensitivefields', 'statuses', 'filter', 'filters']);
@@ -64,7 +65,7 @@ async function readCollection({ env, collection, query, fetchImpl, prune, deadli
 const pruneVisit = row => {
   if (!row || typeof row.id !== 'string' || !row.id || (row.removed != null && typeof row.removed !== 'boolean')) throw new AxisCareError('AxisCare returned an invalid visit record.');
   const validId = id => Number.isInteger(id) && id >= 0 ? id : undefined;
-  return { id: row.id, clientId: validId(row.client?.id), caregiverId: row.caregiver === null ? null : validId(row.caregiver?.id), scheduledStartDate: row.scheduledStartDate, scheduledEndDate: row.scheduledEndDate, roundedStartDate: row.startDate, roundedEndDate: row.endDate, type: row.type, removed: row.removed === true };
+  return { id: row.id, clientId: validId(row.client?.id), caregiverId: row.caregiver === null ? null : validId(row.caregiver?.id), scheduledStartDate: row.scheduledStartDate, scheduledEndDate: row.scheduledEndDate, roundedStartDate: row.startDate, roundedEndDate: row.endDate, doNotBill: typeof row.doNotBill === 'boolean' ? row.doNotBill : undefined, doNotPay: typeof row.doNotPay === 'boolean' ? row.doNotPay : undefined, type: row.type, removed: row.removed === true };
 };
 const pruneSchedule = row => {
   if (!row || !Number.isInteger(row.scheduleId) || row.scheduleId < 0) throw new AxisCareError('AxisCare returned a schedule without an identifier.');
@@ -152,17 +153,18 @@ export async function getSchedulingDefaults({ store, env, start, refresh = false
   if (!axisCareConfigured(env)) return { configured: false, message: 'Connect AxisCare using the server-only site number and API token, with Visits Read and Schedules Read permission.' };
   const key = schedulingCacheKey(env, start), record = await store.getWithMetadata(key, { type: 'json' }), cached = record?.data;
   const age = Date.now() - Date.parse(cached?.calculatedAt);
-  if (!refresh && cached?.payloadVersion === 4 && cached.caregiverClassFilter?.code === 'DNR' && cached.start === start && cached.method === SCHEDULING_METHOD && age >= 0 && age < 6 * 60 * 60 * 1000) return { ...cached, cached: true };
+  if (!refresh && cached?.payloadVersion === 5 && cached.caregiverClassFilter?.code === 'DNR' && cached.start === start && cached.method === SCHEDULING_METHOD && age >= 0 && age < 6 * 60 * 60 * 1000) return { ...cached, cached: true };
   const deadline = Date.now() + 40000;
   // One padding day captures overnight visits crossing either week boundary.
   const query = { startDate: addDays(start, -1), endDate: addDays(periodEnd(start, 'weekly'), 1) };
   const visits = await readCollection({ env, collection: 'visits', query, fetchImpl, prune: pruneVisit, deadline });
-  const [{ schedules, warning: scheduleError, lookup }, classFilter] = await Promise.all([
+  const [{ schedules, warning: scheduleError, lookup }, classFilter, visitFlags] = await Promise.all([
     readReferencedSchedules({ ids: requiredScheduleIds(visits, start), env, fetchImpl, deadline, fallbackQuery: query }),
-    readDnrCaregivers({ needed: requiredCaregiverIds(visits, start).length > 0, env, fetchImpl, deadline })
+    readDnrCaregivers({ needed: requiredCaregiverIds(visits, start).length > 0, env, fetchImpl, deadline }),
+    readStandaloneVisitSettings({ visits, start, env, fetchImpl, deadline })
   ]);
-  const calculation = calculateSchedulingDefaults(visits, schedules, start, { scheduleError, excludedCaregiverIds: classFilter.ids, caregiverClassError: classFilter.error });
-  const result = { ...calculation, configured: true, source: 'AxisCare', calculatedAt: new Date().toISOString(), scheduleLookup: lookup, comparison: scheduleComparison(visits, start), caregiverClassFilter: { code: 'DNR', label: 'Exclude from all shift recommendations', verified: !classFilter.error, excluded: calculation.excludedCaregiverCount }, warnings: [scheduleError, classFilter.error].filter(Boolean) };
+  const calculation = calculateSchedulingDefaults(visits, schedules, start, { scheduleError, excludedCaregiverIds: classFilter.ids, caregiverClassError: classFilter.error, visitSettings: visitFlags.settings, visitSettingsErrors: visitFlags.errors });
+  const result = { ...calculation, configured: true, source: 'AxisCare', calculatedAt: new Date().toISOString(), scheduleLookup: lookup, visitSettingsLookup: visitFlags.lookup, comparison: scheduleComparison(visits, start), caregiverClassFilter: { code: 'DNR', label: 'Exclude from all shift recommendations', verified: !classFilter.error, excluded: calculation.excludedCaregiverCount }, warnings: [scheduleError, classFilter.error].filter(Boolean) };
   await store.setJSON(key, result); // Aggregate values only. Visit/client/caregiver rows never enter storage.
   return { ...result, cached: false };
 }

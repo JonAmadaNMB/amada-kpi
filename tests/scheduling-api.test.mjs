@@ -151,7 +151,7 @@ test('reordered query fields and URL fragments cannot evade repeated-page detect
   }
 });
 test('the pagination fix bypasses previously cached scheduling warnings without touching saved reports', async () => {
-  const store = memoryStore(), newKey = schedulingCacheKey(env, '2024-04-07'), oldKey = newKey.replace('/v5/', '/v4/').replace('/shift-start/', '/');
+  const store = memoryStore(), newKey = schedulingCacheKey(env, '2024-04-07'), oldKey = newKey.replace('/v6/', '/v5/');
   await store.setJSON(oldKey, { payloadVersion: 1, start: '2024-04-07', method: 'scheduled-visits-v1', calculatedAt: new Date().toISOString(), metrics: { billable: { value: 0, blocked: true, reasons: ['unsupported scheduling pagination parameter'] } } });
   const savedReport = { values: { billable: { value: 42 } }, notes: 'Saved report' };
   await store.setJSON('entries/scheduling/weekly/2024-04-07', savedReport);
@@ -280,25 +280,28 @@ test('a rejected single reference can be recovered with the documented combined 
   assert.equal(queries.length, 2); assert.equal(result.scheduleLookup.found, 1); assert.equal(result.scheduleLookup.fallbackRequests, 0);
   assert.equal(result.metrics.billable.value, 8); assert.equal(result.metrics.billable.blocked, false); assert.equal(result.warnings.length, 0);
 });
-test('zero references rejected with HTTP 422 retain complete people counts and disclose only known validation fields', async () => {
+test('18 zero-reference visits bypass parent lookups and report unavailable read flags without exposing records', async () => {
   const visits = Array.from({ length: 18 }, (_, index) => ({ ...visit, id: 'v=' + (index + 1) + ':s=0:d=2024-04-08' }));
-  let requests = 0;
+  let detailReads = 0;
   const store = memoryStore();
   const result = await getSchedulingDefaults({ store, env, start: '2024-04-07', fetchImpl: async url => {
-    if (url.includes('/visits')) return response('visits', visits);
-    requests++;
-    if (new URL(url).searchParams.has('scheduleIds')) return new Response(JSON.stringify({ errors: ['Invalid scheduleIds PRIVATE_NAME PRIVATE_TOKEN <script>alert(1)</script>'] }), { status: 422 });
-    return response('schedules', [schedule]); // A different schedule is never a match for zero.
+    const path = new URL(url).pathname;
+    if (path === '/api/visits') return response('visits', visits);
+    assert.ok(path.startsWith('/api/visits/')); detailReads++;
+    const row = visits.find(visit => visit.id === decodeURIComponent(path.slice('/api/visits/'.length)));
+    return new Response(JSON.stringify({ results: { ...row, chargeRate: 0, billableRateMode: 'Hourly', memo: { text: 'PRIVATE_DETAILS' } }, errors: [] }));
   } });
-  assert.equal(requests, 3); assert.equal(result.scheduleLookup.found, 0); assert.equal(result.scheduleLookup.unavailable, 1);
+  assert.equal(detailReads, 18); assert.equal(result.scheduleLookup.requested, 0); assert.equal(result.scheduleLookup.unavailable, 0);
+  assert.equal(result.visitSettingsLookup.returned, 18); assert.equal(result.standaloneEligibility.visits, 18);
+  assert.equal(result.standaloneEligibility.billingFlagsAvailable, 0); assert.equal(result.standaloneEligibility.payrollFlagsAvailable, 0);
   for (const field of ['billable', 'payroll']) {
     assert.equal(result.metrics[field].blocked, true); assert.equal(result.metrics[field].reviewVisitCount, 18);
-    assert.match(result.metrics[field].reasons.join(' '), /zero schedule reference/);
-    assert.match(result.metrics[field].reasons.join(' '), /Validation mentions: scheduleIds/);
+    assert.match(result.metrics[field].reasons.join(' '), /zero schedule reference.*explicit do-not/);
+    assert.doesNotMatch(result.metrics[field].reasons.join(' '), /HTTP 422|scheduleIds/);
   }
   assert.equal(result.metrics.census.value, 1); assert.equal(result.metrics['active-caregivers'].value, 1);
   const serialized = JSON.stringify([result, [...store.records]]);
-  for (const value of ['PRIVATE_', '<script>', '"scheduleId"', '"caregiverId"', visits[0].id]) assert.ok(!serialized.includes(value));
+  for (const value of ['PRIVATE_', '"scheduleId"', '"caregiverId"', visits[0].id, 'chargeRate', 'billableRateMode']) assert.ok(!serialized.includes(value));
 });
 test('carry-in visits neither request schedules nor block start-week hour defaults', async () => {
   const carry = { ...visit, id: 's=99:d=2024-04-06', scheduledStartDate: '2024-04-06T23:00:00-04:00', scheduledEndDate: '2024-04-07T03:00:00-04:00', client: { id: 99 }, caregiver: { id: 99 } };

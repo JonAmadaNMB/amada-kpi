@@ -266,6 +266,8 @@ test('the schedule summary names blocked KPIs, review record counts and availabl
   result.metrics.billable.blocked = true; result.metrics.billable.reasons = ['Billing settings unavailable.']; result.metrics.billable.reviewVisitCount = 3;
   result.metrics.payroll.blocked = true; result.metrics.payroll.reasons = ['Payroll settings unavailable.']; result.metrics.payroll.reviewVisitCount = 2;
   result.scheduleLookup = { requested: 4, found: 3, unavailable: 1, requests: 1 };
+  result.standaloneEligibility = { visits: 18, billingFlagsAvailable: 0, assignedVisits: 18, payrollFlagsAvailable: 0 };
+  result.visitSettingsLookup = { requested: 18, returned: 18 };
   const f = await fixture(async () => new Response(JSON.stringify(result)));
   Object.assign(f.ui.state, { entryRole: 'scheduling', cadence: 'weekly', entryStart: '2024-04-07' });
   f.fields.get('billable__value').value = '55'; f.fields.get('payroll__value').value = '44';
@@ -276,6 +278,9 @@ test('the schedule summary names blocked KPIs, review record counts and availabl
   assert.match(html, /Billing settings unavailable/); assert.match(html, /Found 3 of 4 referenced schedules/);
   assert.match(html, /Available calculated defaults: Active client census, Active caregivers/);
   assert.match(html, /Hour totals use 3 visits starting this week/); assert.match(html, /Each full shift belongs to its start week/);
+  assert.match(html, /18 starting visits have no usable parent schedule/);
+  assert.match(html, /Explicit billing eligibility: 0 of 18 visits/);
+  assert.match(html, /Individual visit details returned: 18 of 18/);
   assert.equal(f.fields.get('billable__value').value, '55'); assert.equal(f.fields.get('payroll__value').value, '44');
 });
 test('archived scheduling KPIs do not produce a warning for fields that are not shown', async () => {

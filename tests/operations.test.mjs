@@ -163,6 +163,38 @@ test('required schedule IDs use only dated visits starting in the week and norma
   assert.deepEqual(D.requiredScheduleIds(visits, '2024-04-07'), ['1']);
   assert.equal(D.visitScheduleId('v=5:s=00012:d=2024-04-08'), '12');
 });
+test('zero is never a parent schedule lookup and standalone reads use only complete visit keys starting this week', () => {
+  const one = visit(1, '2024-04-08', { id: 'v=123:s=0:d=2024-04-08' });
+  const complete = { ...one, id: 'v=124:s=0:d=2024-04-08', doNotBill: false, doNotPay: true };
+  const rows = [one, one, complete, { ...one, id: 's=0:d=2024-04-08' }, { ...one, id: 'v=0:s=0:d=2024-04-08' }, { ...one, id: 'v=125:s=0:d=2024-02-30' }, { ...one, id: 'v=126:s=0:d=2024-04-08', removed: true }, visit(1)];
+  assert.deepEqual(D.requiredScheduleIds(rows, '2024-04-07'), ['1']);
+  assert.deepEqual(D.requiredStandaloneVisits(rows, '2024-04-07').map(row => row.id), [one.id]);
+  assert.deepEqual(D.requiredStandaloneVisits(rows, '2024-04-14'), []);
+});
+test('explicit per-visit flags cover standalone visits, override parent flags, and remain independent by KPI', () => {
+  const rows = [visit(1, '2024-04-08', { id: 'v=100:s=0:d=2024-04-08', doNotBill: false, doNotPay: true }), visit(1, '2024-04-09', { doNotBill: true, doNotPay: false })];
+  const result = D.calculateSchedulingDefaults(rows, [schedule(1, false, true)], '2024-04-07');
+  assert.equal(result.metrics.billable.value, 8); assert.equal(result.metrics.payroll.value, 8); assert.ok(Object.values(result.metrics).every(m => !m.blocked));
+  assert.deepEqual(result.standaloneEligibility, { visits: 1, billingFlagsAvailable: 1, assignedVisits: 1, payrollFlagsAvailable: 1 });
+  const partial = D.calculateSchedulingDefaults([{ ...rows[0], doNotPay: undefined }], [], '2024-04-07');
+  assert.equal(partial.metrics.billable.blocked, false); assert.equal(partial.metrics.payroll.blocked, true);
+  assert.match(partial.metrics.payroll.reasons.join(' '), /explicit do-not-pay flag/);
+  const open = D.calculateSchedulingDefaults([{ ...rows[0], caregiverId: null, doNotPay: undefined }], [], '2024-04-07');
+  assert.equal(open.metrics.payroll.value, 0); assert.equal(open.metrics.payroll.blocked, false);
+});
+test('matched detail flags fill only their own visit; conflicts and nonboolean flags never make defaults complete', () => {
+  const row = visit(1, '2024-04-08', { id: 'v=100:s=0:d=2024-04-08' });
+  const result = D.calculateSchedulingDefaults([row], [], '2024-04-07', { visitSettings: [{ id: row.id, doNotBill: false, doNotPay: false }] });
+  assert.equal(result.metrics.billable.value, 8); assert.equal(result.metrics.payroll.value, 8); assert.equal(result.metrics.billable.blocked, false);
+  const wrong = D.calculateSchedulingDefaults([row], [], '2024-04-07', { visitSettings: [{ id: 'v=999:s=0:d=2024-04-08', doNotBill: false, doNotPay: false }] });
+  assert.equal(wrong.metrics.billable.blocked, true); assert.equal(wrong.metrics.payroll.blocked, true);
+  for (const flag of [null, undefined, 0, 'false']) {
+    const unknown = D.calculateSchedulingDefaults([{ ...row, doNotBill: flag, doNotPay: flag }], [], '2024-04-07');
+    assert.equal(unknown.metrics.billable.blocked, true); assert.equal(unknown.metrics.payroll.blocked, true);
+  }
+  const conflict = D.calculateSchedulingDefaults([{ ...row, doNotBill: true }], [], '2024-04-07', { visitSettings: [{ id: row.id, doNotBill: false, doNotPay: false }] });
+  assert.equal(conflict.metrics.billable.blocked, true); assert.equal(conflict.metrics.payroll.blocked, false); assert.equal(conflict.metrics.census.blocked, false);
+});
 test('review diagnostics count unique affected visits without returning visit or person identifiers', () => {
   const a = visit(1), b = visit(2, '2024-04-08', { caregiverId: null });
   const result = D.calculateSchedulingDefaults([a, a, b], [], '2024-04-07');
