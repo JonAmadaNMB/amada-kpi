@@ -259,3 +259,37 @@ test('weekly hiring averages appear on KPI cards and in weekly entry context wit
   Object.assign(f.ui.state, { tab: 'entry', cadence: 'weekly' });
   assert.match(f.ui.entryWeeklyAverages(), /2.67 avg \/ week · 3 reported/);
 });
+test('the schedule summary names blocked KPIs, review record counts and available defaults', async () => {
+  const result = scheduleDefaults();
+  result.metrics.billable.blocked = true; result.metrics.billable.reasons = ['Billing settings unavailable.']; result.metrics.billable.reviewVisitCount = 3;
+  result.metrics.payroll.blocked = true; result.metrics.payroll.reasons = ['Payroll settings unavailable.']; result.metrics.payroll.reviewVisitCount = 2;
+  result.scheduleLookup = { requested: 4, found: 3, unavailable: 1, requests: 1 };
+  const f = await fixture(async () => new Response(JSON.stringify(result)));
+  Object.assign(f.ui.state, { entryRole: 'scheduling', cadence: 'weekly', entryStart: '2024-04-07' });
+  f.fields.get('billable__value').value = '55'; f.fields.get('payroll__value').value = '44';
+  f.ui.entryView(); await settle();
+  const html = f.node('#scheduling-status').innerHTML;
+  assert.match(html, /Needs review: Billable hours, Payroll hours/);
+  assert.match(html, /Billable hours · 3 visit records/); assert.match(html, /Payroll hours · 2 visit records/);
+  assert.match(html, /Billing settings unavailable/); assert.match(html, /Found 3 of 4 referenced schedules/);
+  assert.match(html, /Available calculated defaults: Active client census, Active caregivers/);
+  assert.equal(f.fields.get('billable__value').value, '55'); assert.equal(f.fields.get('payroll__value').value, '44');
+});
+test('archived scheduling KPIs do not produce a warning for fields that are not shown', async () => {
+  const result = scheduleDefaults(); result.metrics.billable.blocked = true; result.metrics.billable.reasons = ['Billing settings unavailable.'];
+  const f = await fixture(async () => new Response(JSON.stringify(result)));
+  f.ui.state.data.config.metrics.find(metric => metric.id === 'billable').active = false;
+  Object.assign(f.ui.state, { entryRole: 'scheduling', cadence: 'weekly', entryStart: '2024-04-07' });
+  f.ui.entryView(); await settle();
+  assert.doesNotMatch(f.node('#scheduling-status').innerHTML, /Needs review|Billing settings unavailable/);
+});
+test('schedule status escapes custom KPI labels and provider warning text', async () => {
+  const result = scheduleDefaults(); result.metrics.billable.blocked = true; result.metrics.billable.reasons = ['<script>alert(1)</script>'];
+  const f = await fixture(async () => new Response(JSON.stringify(result)));
+  f.ui.state.data.config.metrics.find(metric => metric.id === 'billable').name = '<b>Billable</b>';
+  Object.assign(f.ui.state, { entryRole: 'scheduling', cadence: 'weekly', entryStart: '2024-04-07' });
+  f.ui.entryView(); await settle();
+  const html = f.node('#scheduling-status').innerHTML;
+  assert.match(html, /&lt;b&gt;Billable&lt;\/b&gt;/); assert.match(html, /&lt;script&gt;/);
+  assert.doesNotMatch(html, /<script>|<b>Billable/);
+});

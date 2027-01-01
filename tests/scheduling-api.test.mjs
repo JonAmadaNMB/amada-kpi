@@ -60,3 +60,162 @@ test('scheduling dates must be completed Sunday–Saturday weeks and credentials
   assert.equal((await getSchedulingDefaults({ store: memoryStore(), env: {}, start: '2024-04-07' })).configured, false);
   for (const start of ['2024-04-08', '2024-02-30', '2099-01-04']) await assert.rejects(getSchedulingDefaults({ store: memoryStore(), env, start }), /completed Sunday/);
 });
+test('AxisCare continuation parameter names are opaque and their values and order are preserved', async () => {
+  const nextQueries = [
+    'limit=100&startAfterId=s%3D1%3Ad%3D2024-04-08&startDate=2024-04-06&endDate=2024-04-14',
+    'page=2&pageSize=100&offset=100&startDate=2024-04-06&endDate=2024-04-14',
+    'cursor=a%2Bb%2F%3D&perPage=100',
+    'continuationState=opaque%3Dnext%26keep&resultsPerPage=100'
+  ];
+  for (const query of nextQueries) {
+    const calls = [], nextPath = '/api/visits?' + query;
+    let visitPages = 0;
+    const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => {
+      calls.push(url);
+      if (url.includes('/schedules')) return response('schedules', [schedule]);
+      return ++visitPages === 1 ? response('visits', [visit], nextPath) : response('visits', [{ ...visit, id: 's=1:d=2024-04-09', scheduledStartDate: '2024-04-09T09:00:00-04:00', scheduledEndDate: '2024-04-09T17:00:00-04:00' }]);
+    } });
+    assert.equal(calls[1], 'https://12345.axiscare.com' + nextPath);
+    assert.equal(result.metrics.billable.value, 16); assert.equal(result.metrics.payroll.value, 16);
+    assert.ok(Object.values(result.metrics).every(metric => !metric.blocked));
+  }
+});
+test('the authenticated scheduling request succeeds when both visit and schedule lists use extra pagination controls', async () => {
+  const store = memoryStore(), pages = { visits: 0, schedules: 0 }, calls = [];
+  const handler = createHandler({ getStore: () => store, env, fetchImpl: async (url, options) => {
+    calls.push({ url, options });
+    const collection = new URL(url).pathname.endsWith('/visits') ? 'visits' : 'schedules';
+    const page = ++pages[collection];
+    if (collection === 'visits') return page === 1 ? response('visits', [visit], '/api/visits?limit=1&startAfterId=first') : response('visits', [{ ...visit, id: 's=2:d=2024-04-09', client: { id: 11 }, caregiver: { id: 21 } }]);
+    return page === 1 ? response('schedules', [schedule], '/api/schedules?limit=1&offset=1') : response('schedules', [{ ...schedule, scheduleId: 2 }]);
+  } });
+  const req = (path, method = 'GET', body, cookie = '') => new Request('https://care.example/api/' + path, { method, headers: { Origin: 'https://care.example', 'Content-Type': 'application/json', Cookie: cookie }, body: body ? JSON.stringify(body) : undefined });
+  const cookie = (await handler(req('session', 'POST', { code: env.APP_ACCESS_CODE }))).headers.get('set-cookie').split(';')[0];
+  const apiResponse = await handler(req('scheduling?start=2024-04-07', 'GET', undefined, cookie));
+  assert.equal(apiResponse.status, 200);
+  const result = await apiResponse.json();
+  assert.equal(result.metrics.billable.value, 16); assert.equal(result.metrics.payroll.value, 16);
+  assert.equal(result.metrics.census.value, 2); assert.equal(result.metrics['active-caregivers'].value, 2);
+  assert.deepEqual(pages, { visits: 2, schedules: 2 });
+  for (const call of calls) {
+    assert.equal(new URL(call.url).origin, 'https://12345.axiscare.com');
+    assert.equal(call.options.redirect, 'error');
+    assert.equal(call.options.headers.Authorization, 'Bearer ' + env.AXISCARE_API_TOKEN);
+  }
+});
+test('empty echoed record filters in a continuation URL do not narrow the reporting cohort', async () => {
+  const next = '/api/visits?limit=100&startAfterId=next&assigned=&verified=&clientIds=&caregiverIds=&regionIds=';
+  const calls = []; let visits = 0;
+  const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => {
+    calls.push(url);
+    if (url.includes('/schedules')) return response('schedules', [schedule]);
+    return ++visits === 1 ? response('visits', [visit], next) : response('visits', []);
+  } });
+  assert.equal(calls[1], 'https://12345.axiscare.com' + next);
+  assert.equal(result.metrics.billable.value, 8); assert.equal(result.metrics.census.value, 1);
+});
+test('extra pagination controls cannot hide a changed date, record filter, or token destination', async () => {
+  const paths = [
+    '/api/visits?offset=100&clientAdminIds=3',
+    '/api/visits?limit=100&caregiverClassLabels=Active',
+    '/api/visits?cursor=opaque&regionNames=Other',
+    '/api/visits?startAfterId=next&verified=false',
+    '/api/visits?page=2&assigned=0',
+    '/api/visits?cursor=next&clientIds%5B%5D=1',
+    '/api/visits?cursor=next&startDate=2024-04-06&startDate=2024-04-10',
+    '/api/visits?cursor=next&endDate=2024-04-30',
+    '/api/schedules?cursor=next',
+    'https://other.example/api/visits?cursor=next',
+    'https://user:password@12345.axiscare.com/api/visits?cursor=next',
+    'http://12345.axiscare.com/api/visits?cursor=next'
+  ];
+  for (const nextPage of paths) {
+    const store = memoryStore(); let calls = 0;
+    await assert.rejects(getSchedulingDefaults({ store, env, start: '2024-04-07', fetchImpl: async () => { calls++; return response('visits', [visit], nextPage); } }), /pagination|window/);
+    assert.equal(calls, 1); assert.equal(store.records.size, 0);
+  }
+});
+test('reordered query fields and URL fragments cannot evade repeated-page detection', async () => {
+  const paths = ['/api/visits?endDate=2024-04-14&startDate=2024-04-06', '/api/visits?startDate=2024-04-06&endDate=2024-04-14#another-page'];
+  for (const nextPage of paths) {
+    let calls = 0;
+    await assert.rejects(getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async () => { calls++; return response('visits', [visit], nextPage); } }), /repeating/);
+    assert.equal(calls, 1);
+  }
+});
+test('the pagination fix bypasses previously cached scheduling warnings without touching saved reports', async () => {
+  const store = memoryStore(), newKey = schedulingCacheKey(env, '2024-04-07'), oldKey = newKey.replace('/v3/', '/v2/');
+  await store.setJSON(oldKey, { payloadVersion: 1, start: '2024-04-07', method: 'scheduled-visits-v1', calculatedAt: new Date().toISOString(), metrics: { billable: { value: 0, blocked: true, reasons: ['unsupported scheduling pagination parameter'] } } });
+  const savedReport = { values: { billable: { value: 42 } }, notes: 'Saved report' };
+  await store.setJSON('entries/scheduling/weekly/2024-04-07', savedReport);
+  let calls = 0;
+  const result = await getSchedulingDefaults({ store, env, start: '2024-04-07', fetchImpl: async url => { calls++; return url.includes('/visits') ? response('visits', [visit]) : response('schedules', [schedule]); } });
+  assert.equal(calls, 2); assert.equal(result.cached, false); assert.equal(result.metrics.billable.value, 8);
+  assert.ok(store.records.has(newKey)); assert.ok(store.records.has(oldKey));
+  assert.deepEqual(store.records.get('entries/scheduling/weekly/2024-04-07').data, savedReport);
+});
+test('referenced schedules are fetched by ID without a reporting-date filter', async () => {
+  const lookups = [];
+  const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => {
+    if (url.includes('/visits')) return response('visits', [visit]);
+    const query = new URL(url).searchParams; lookups.push(query);
+    return response('schedules', query.get('scheduleIds') === '1' && !query.has('startDate') && !query.has('endDate') ? [schedule] : []);
+  } });
+  assert.equal(lookups.length, 1); assert.equal(result.metrics.billable.value, 8); assert.equal(result.metrics.payroll.value, 8);
+  assert.equal(result.metrics.billable.blocked, false);
+  assert.deepEqual(result.scheduleLookup, { requested: 1, found: 1, unavailable: 0, requests: 1 });
+});
+test('one unavailable schedule in a batch does not hide the other schedules or complete people counts', async () => {
+  const visits = [1, 2, 3].map(id => ({ ...visit, id: 's=' + id + ':d=2024-04-08', client: { id }, caregiver: { id } }));
+  const queries = [];
+  const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => {
+    if (url.includes('/visits')) return response('visits', visits);
+    const ids = new URL(url).searchParams.get('scheduleIds').split(','); queries.push(ids);
+    return ids.includes('3') ? new Response('{}', { status: 404 }) : response('schedules', ids.map(id => ({ ...schedule, scheduleId: Number(id) })));
+  } });
+  assert.ok(queries.some(ids => ids.join(',') === '1,2,3')); assert.ok(queries.some(ids => ids.join(',') === '3'));
+  assert.equal(result.scheduleLookup.requested, 3); assert.equal(result.scheduleLookup.found, 2); assert.equal(result.scheduleLookup.unavailable, 1);
+  assert.equal(result.metrics.billable.blocked, true); assert.equal(result.metrics.payroll.blocked, true);
+  assert.equal(result.metrics.billable.reviewVisitCount, 1); assert.equal(result.metrics.payroll.reviewVisitCount, 1);
+  assert.equal(result.metrics.census.value, 3); assert.equal(result.metrics['active-caregivers'].value, 3);
+  assert.equal(result.metrics.census.blocked, false); assert.equal(result.metrics['active-caregivers'].blocked, false);
+});
+test('ID lookup pagination can echo the requested set but cannot narrow it or leave the agency endpoint', async () => {
+  const visits = [1, 2].map(id => ({ ...visit, id: 's=' + id + ':d=2024-04-08' }));
+  for (const next of ['/api/schedules?scheduleIds=2%2C1&cursor=next', '/api/schedules?scheduleIds=2&cursor=next', 'https://other.example/api/schedules?scheduleIds=1%2C2']) {
+    let requests = 0;
+    const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => {
+      assert.equal(new URL(url).origin, 'https://12345.axiscare.com');
+      if (url.includes('/visits')) return response('visits', visits);
+      return ++requests === 1 ? response('schedules', [schedule], next) : response('schedules', [{ ...schedule, scheduleId: 2 }]);
+    } });
+    if (next.includes('2%2C1')) { assert.equal(requests, 2); assert.equal(result.metrics.billable.blocked, false); assert.equal(result.metrics.billable.value, 16); }
+    else { assert.equal(requests, 1); assert.equal(result.metrics.billable.blocked, true); assert.equal(result.scheduleLookup.found, 0); }
+    assert.equal(result.metrics.census.blocked, false);
+  }
+});
+test('ID lookups ignore unrequested schedule records and preserve unknown eligibility warnings', async () => {
+  const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => url.includes('/visits') ? response('visits', [visit]) : response('schedules', [{ ...schedule, scheduleId: 99 }]) });
+  assert.equal(result.scheduleLookup.found, 0); assert.equal(result.scheduleLookup.unavailable, 1);
+  assert.equal(result.metrics.billable.blocked, true); assert.equal(result.metrics.payroll.blocked, true);
+});
+test('schedule lookups have a bounded request count while preserving complete census values', async () => {
+  const visits = Array.from({ length: 108 }, (_, n) => ({ ...visit, id: 's=' + (n + 1) + ':d=2024-04-08', client: { id: n + 1 }, caregiver: { id: n + 1 } }));
+  let lookups = 0;
+  const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => {
+    if (url.includes('/visits')) return response('visits', visits);
+    lookups++; return new Response('{}', { status: 404 });
+  } });
+  assert.equal(lookups, 32); assert.equal(result.scheduleLookup.requests, 32);
+  assert.equal(result.metrics.census.value, 108); assert.equal(result.metrics['active-caregivers'].value, 108);
+  assert.equal(result.metrics.billable.blocked, true); assert.match(result.metrics.billable.reasons[0], /per-refresh limit/);
+});
+test('removed and outside-week visits do not cause unnecessary schedule lookups', async () => {
+  let requests = 0;
+  const result = await getSchedulingDefaults({ store: memoryStore(), env, start: '2024-04-07', fetchImpl: async url => {
+    requests++; assert.ok(url.includes('/visits'));
+    return response('visits', [{ ...visit, removed: true }, { ...visit, id: 's=2:d=2024-04-14', scheduledStartDate: '2024-04-14T09:00:00-04:00', scheduledEndDate: '2024-04-14T17:00:00-04:00' }]);
+  } });
+  assert.equal(requests, 1); assert.equal(result.scheduleLookup.requested, 0);
+  assert.ok(Object.values(result.metrics).every(metric => metric.value === 0 && !metric.blocked));
+});

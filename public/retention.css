@@ -15,3 +15,7 @@
 .weekly-averages-panel>div{padding:10px 0;border-top:1px solid #29364d;font-size:11px;color:#e8efff}
 .weekly-averages-panel .muted{font-size:10px;display:block;margin-top:4px}
 .goal-spark-legend{display:block;text-align:left;color:#ffc857;font-size:9px;margin:-4px 0 7px}
+#scheduling-status>p+p{margin-top:9px}
+.scheduling-review-list{padding-left:18px;margin:9px 0;line-height:1.7}
+.scheduling-review-list li+li{margin-top:8px}
+.scheduling-review-list strong{color:#ffcf72}

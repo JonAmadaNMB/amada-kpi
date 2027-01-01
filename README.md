@@ -1,6 +1,6 @@
 # Amada Care Performance
 
-A dark, responsive KPI workspace for Amada Senior Care, North Myrtle Beach. Includes a dashboard, KPI entry by role, administration, animated SVG charts, period details, CSV exports, and JSON backups. Version 1.1 adds calculated monthly workforce retention and milestone retention defaults from AxisCare. Version 1.1.1 allows any nonblank shared access code and reports exactly which setup setting needs attention. Version 1.2.0 adds editable Source of Hire and hire-count defaults from AxisCare referral fields for the selected reporting month. Version 1.3.0 adds weekly hiring and referral-source defaults, plus dashboard source counts from AxisCare for the exact selected dates. Version 1.4.0 adds interview-to-start time-to-hire defaults, averages of reported weekly values, weekly scheduling defaults, and active caregivers with a census-linked goal. All source code is included.
+A dark, responsive KPI workspace for Amada Senior Care, North Myrtle Beach. Includes role dashboards, KPI entry, administration, animated charts, weekly averages, period details, CSV exports, JSON backups, and calculated recruiting/scheduling defaults from AxisCare. Version 1.4.2 retrieves billing/payroll settings directly by the schedule IDs referenced by dated visits and explains any unresolved defaults by field. All source code is included.
 
 **Status:** Implemented and checked with automated tests. Not deployed or connected to your live AxisCare account. Live AxisCare access, Netlify storage and visual mobile/desktop browser checks still need to be verified after deployment. This environment blocked local HTTP hosting and browser access to local files, so no visual-browser verification is claimed.
 
@@ -172,13 +172,62 @@ Hours use `scheduledStartDate` and `scheduledEndDate`, with overlap clipped to S
 
 The API supplies scheduled durations and schedule-level eligibility, rather than final invoice/payroll adjustments. Review unpaid breaks, travel, overtime adjustments, visit-specific changes and other differences against your final reports before saving. Daily and fixed-rate visits require manual hour review because those billing/pay arrangements cannot safely be converted into hours from this data alone.
 
-**Historical schedule limitation:** the documented schedule list returns schedules for currently active clients and may omit older schedules. The app uses dated visits for historical participation counts and joins their schedule IDs to available eligibility flags. If a dated visit cannot be matched, its hours are withheld instead of assuming it is billable/payable. Complete client/caregiver counts can still fill. Schedule flags reflect the settings available when fetched; changes since the reporting week also require reconciliation. Current schedules are never expanded to fabricate past visit occurrences.
+**Historical schedule limitation:** the documented schedule list returns schedules for currently active clients and may omit older schedules. The app uses dated visits for historical participation counts and requests their referenced schedule IDs directly for eligibility flags. If a dated visit cannot be matched, its hours are withheld instead of assuming it is billable/payable. Complete client/caregiver counts can still fill. Schedule flags reflect the settings available when fetched; changes since the reporting week also require reconciliation. Current schedules are never expanded to fabricate past visit occurrences.
 
 All defaults fill blank, untouched fields only. Saved values, zeroes, partial ratios and edits made while requests run are preserved. **Refresh from AxisCare** updates available calculations; **Use calculated value** explicitly replaces one field. Review and save before KPI cards or weekly averages change. Missing metadata is shown under the affected field, and manual entry remains available.
 
 Scheduling has its own aggregate-only cache for each reporting week, lasting up to six hours. Refresh bypasses it. No visit, client or caregiver rows, names, coordinates, memos, rates or credentials are sent to the browser or stored in the KPI database. Saved provenance records whether submitted values match the available calculation. A referral-source label remains the separately requested exception and can contain a person’s name as entered in AxisCare.
 
 The implementation follows the official [Caregivers API](https://static.axiscare.com/api/documentation.html#/operations/get-api-caregivers), [Visits API](https://static.axiscare.com/api/documentation.html#/operations/get-api-visits), and [Schedules API](https://static.axiscare.com/api/documentation.html#/operations/get-api-schedules). Live responses and reconciliation with your agency reports still need verification after deployment.
+
+### Missing billing/payroll settings and clearer review warnings (version 1.4.2)
+
+A message such as **“AxisCare calculated … from 108 scheduled visits. Some defaults need review”** means the dated-visit pull completed but one or more calculated fields could not be verified. It does not mean the 108 visit records were discarded. Read the named field warnings before saving.
+
+When **Billable hours** says billing flags could not be verified and **Payroll hours** says payroll flags could not be verified, the app could not match every relevant dated visit to usable `doNotBill` and `doNotPay` settings. A schedule list constrained by report dates may not include every older recurring parent schedule needed by those visits.
+
+Version 1.4.2 reads the schedule IDs attached to the actual in-week visits and requests those schedules directly through the documented `scheduleIds` query. It does not filter parent schedules by the reporting week. Removed visits, visits wholly outside the week, and duplicate parent IDs do not cause unnecessary lookups.
+
+Requests use bounded batches. If AxisCare returns 404 for a batch containing an unavailable schedule, the app splits the batch to retrieve the remaining schedules. A genuinely unavailable schedule still leaves its affected hour calculation withheld. A 404, network error, incomplete pagination or missing flag is never treated as permission to assume a billable/payable value. The same agency-host, endpoint, pagination and filter checks from version 1.4.1 remain enforced, including the exact requested schedule-ID set when it is echoed in a page link.
+
+The status panel now shows:
+
+- How many dated visits were included and how many referenced schedules were found.
+- Exactly which active KPIs need review.
+- The number of unique visit records affected for each field, with the reason.
+- Which calculated defaults are available, such as client census and active caregivers.
+
+Only aggregate counts and messages are shown; visit IDs, schedule IDs and personal details remain server-side. Archived KPIs do not produce a top-level warning for fields that are no longer shown. Saved and manually entered values are preserved.
+
+**Remaining historical-data limitation:** the documented AxisCare schedule endpoint only returns schedules belonging to currently active clients. Some older/deleted/inactive-client schedules can remain unavailable even when requested by ID. If settings still cannot be retrieved, use the relevant verified historical AxisCare billing/payroll totals for manual entry. Client/caregiver counts can still be calculated from the complete dated visits.
+
+To apply this update:
+
+1. Merge the updated project into your existing repository. This release changes `server/axiscare-scheduling.mjs`, `public/domain.js`, `public/app.js` and `public/retention.css`, plus the package version, tests and this guide. Preserve your logo and existing project customizations.
+2. Deploy the full project to the same Netlify site, keeping your current environment variables and `KPI_STORE_NAME`. Unlike the backend-only 1.4.1 pagination repair, this release also updates the frontend.
+3. Reload the app, select the completed week, and choose **Refresh from AxisCare**. The new aggregate-cache version bypasses earlier cached metadata warnings.
+4. Review available defaults and the named reasons for any remaining blocked fields. Choose **Use calculated value** to replace an existing field explicitly, then save when verified.
+
+The regression checks cover direct parent-ID lookups, mixed available/unavailable batches, ID-preserving pagination, request limits, affected-visit counts, warning visibility, escaped labels/messages, saved-value preservation and complete people counts. Live verification is required after redeployment.
+
+### Scheduling pagination repair in version 1.4.1
+
+This patch fixes the message **“AxisCare returned an unsupported scheduling pagination parameter”** and the associated **502** response from `/api/scheduling`. The earlier backend accepted only `pageToken` beyond the reporting dates. It could therefore reject a valid continuation URL containing other pagination controls.
+
+The fixed reader follows the continuation query supplied by AxisCare on the same agency host and the same Visits or Schedules endpoint. It preserves opaque parameter values and their order. Empty echoed record filters are accepted; populated extra record filters and changed explicit date bounds are rejected. Redirects, foreign hosts, credential-bearing URLs, endpoint changes, repeating pages, incomplete responses and the existing request limits remain protected. Repetition checks use a canonical copy without changing the actual URL sent to AxisCare.
+
+The scheduling calculation cache uses a new namespace, so an earlier cached pagination warning cannot hide the fix. Saved reports, goals, recruiting calculations and environment variables are unchanged.
+
+To apply this repair to an existing deployment:
+
+1. From the updated source ZIP, replace `server/axiscare-scheduling.mjs` in your existing project. The ZIP also includes updated `tests/scheduling-api.test.mjs`, `package.json` (version `1.4.1`) and this guide. No frontend code changes are required for this patch.
+2. Commit/push the updated files or deploy the full existing project with Netlify CLI. The deployment must include the backend function; keep your current logo assets, environment variables and `KPI_STORE_NAME`.
+3. After the deployment succeeds, reload the app. Open **Enter KPIs → Scheduling → Weekly**, select the week, then click **Refresh from AxisCare**.
+4. Review the calculated defaults and save when ready. Saved/manual values are preserved; choose **Use calculated value** for an existing field that you want to replace.
+
+The console location `app.js:52` identifies the frontend fetch call. A 502 with this pagination message is the backend’s upstream-data error response, not independent evidence of a Netlify outage. A different 502 message can have another cause, so retain its response text if the error changes after deployment.
+
+The regression checks exercise extra pagination names and opaque cursors, both paged collections, empty echoed filters, date/filter constraints, token destination checks, reordered repeated URLs, cached warnings, and preservation of saved reports. Live agency verification is still performed after redeployment.
 
 ### Update an existing deployment
 
@@ -340,8 +389,9 @@ Official deployment references checked during development:
 | Data appears missing after a site change | Confirm the same Netlify site and `KPI_STORE_NAME` are being used. Demo data is separate. |
 | Referral sources do not appear | Deploy all version 1.4.0 files, open the desired weekly or monthly Recruiting report, and refresh from AxisCare. Saved values require **Use calculated value** to replace them. |
 | Retention defaults do not load | Set the optional AxisCare variables and redeploy; check read access and the API token. Manual entry remains available. |
+| Unsupported scheduling pagination parameter / related 502 | Apply version 1.4.1, redeploy the backend, reload, then choose Refresh from AxisCare. No environment-variable changes are needed. |
 | Scheduling defaults say access denied | Ensure the token includes Visits Read and Schedules Read, update Netlify if the token changed, and redeploy. |
-| Scheduled hours stay blank but census fills | AxisCare may omit historical schedule flags, return a daily/fixed visit, or lack schedule permissions. Review the field warning; enter reconciled hours manually. |
+| Scheduled hours stay blank but census fills | Deploy version 1.4.2 for direct schedule-ID lookups and a detailed status panel. If records remain unavailable, review the named reason and enter verified historical hours manually. |
 | Time to hire stays blank | Check interview/start dates for caregivers hired in that period. Missing or invalid pairs withhold the automatic average. |
 | Retention defaults say records need review | Correct missing/invalid hire or formal termination dates, then refresh. Affected defaults stay unchanged. |
 | A calculated value did not replace a saved value | This preserves your saved/manual entry. Use **Use calculated value** to replace it explicitly. |

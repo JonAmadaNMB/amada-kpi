@@ -93,3 +93,15 @@ test('a week without visits has explicit zero counts and hours, with no assumed 
   assert.ok(Object.values(result.metrics).every(m => m.value === 0 && !m.blocked));
   assert.equal(D.visitScheduleId('v=4:s=123:d=2024-04-07'), '123'); assert.equal(D.visitScheduleId('v=4:d=2024-04-07'), null);
 });
+test('required schedule IDs use only dated visits overlapping the week and normalize numeric IDs', () => {
+  const visits = [visit(1), visit(1, '2024-04-09'), visit(2, '2024-04-08', { removed: true }), visit(3, '2024-04-14'), visit(4, '2024-04-08', { id: 'v=1:d=2024-04-08' }), visit(5, '2024-04-08', { scheduledStartDate: 'invalid' })];
+  assert.deepEqual(D.requiredScheduleIds(visits, '2024-04-07'), ['1']);
+  assert.equal(D.visitScheduleId('v=5:s=00012:d=2024-04-08'), '12');
+});
+test('review diagnostics count unique affected visits without returning visit or person identifiers', () => {
+  const a = visit(1), b = visit(2, '2024-04-08', { caregiverId: null });
+  const result = D.calculateSchedulingDefaults([a, a, b], [], '2024-04-07');
+  assert.equal(result.metrics.billable.reviewVisitCount, 2); assert.equal(result.metrics.payroll.reviewVisitCount, 1);
+  assert.equal(result.metrics.billable.reviewReasons[0].visits, 2);
+  assert.ok(!JSON.stringify(result).includes(a.id)); assert.ok(!JSON.stringify(result).includes('"caregiverId"'));
+});

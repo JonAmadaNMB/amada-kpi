@@ -326,6 +326,12 @@ function updateDynamicGoals() {
     if (label) label.textContent = 'Goal: ' + D.goalLabel(D.resolvedGoal(m, { goals: old?.goals, values }), m.unit);
   }
 }
+function schedulingStatus(defaults, metrics) {
+  const stamp = new Date(defaults.calculatedAt).toLocaleString('en-US', { timeZone: D.TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const blocked = metrics.filter(m => defaults.metrics?.[m.id]?.blocked), available = metrics.filter(m => defaults.metrics?.[m.id] && !defaults.metrics[m.id].blocked);
+  const lookup = defaults.scheduleLookup;
+  return `<p>${defaults.source === 'AxisCare' ? 'AxisCare' : 'Sample records'} calculated ${esc(stamp)} ET from ${D.format(defaults.includedVisits)} scheduled visits.${lookup ? ` Found ${D.format(lookup.found)} of ${D.format(lookup.requested)} referenced schedules.` : ''}</p>${blocked.length ? `<p class="retention-warning"><strong>Needs review: ${blocked.map(m => esc(m.name)).join(', ')}.</strong></p><ul class="scheduling-review-list">${blocked.map(m => { const c = defaults.metrics[m.id]; return `<li><strong>${esc(m.name)}${c.reviewVisitCount ? ` · ${D.format(c.reviewVisitCount)} visit record${c.reviewVisitCount === 1 ? '' : 's'}` : ''}:</strong> ${esc(c.reasons?.join(' ') || 'A complete calculated default is unavailable.')}</li>`; }).join('')}</ul>` : '<p>Blank, untouched fields have been filled where a default is available.</p>'}${available.length ? `<p>Available calculated defaults: ${available.map(m => esc(m.name)).join(', ')}.</p>` : ''}<p>${blocked.length ? 'Affected fields keep your saved or entered values. Enter verified hours manually if a schedule remains unavailable. ' : ''}Review and save to update your KPI cards.</p>`;
+}
 async function loadSchedulingDefaults({ refresh = false } = {}) {
   if (state.tab !== 'entry' || state.entryRole !== 'scheduling' || state.cadence !== 'weekly') return;
   const epoch = entryEpoch, start = state.entryStart, memo = `${state.demo ? 'demo' : 'live'}/${start}`;
@@ -339,11 +345,11 @@ async function loadSchedulingDefaults({ refresh = false } = {}) {
     if (!defaults.configured) { $('#scheduling-status').textContent = defaults.message; return; }
     schedulingCache.set(memo, defaults);
     let filled = false;
-    for (const m of state.data.config.metrics.filter(m => m.active && m.roleId === 'scheduling' && m.cadence === 'weekly' && D.SCHEDULING_IDS.includes(m.id) && m.kind === 'number')) if (applyCalculatedField(m, defaults.metrics[m.id], defaults)) filled = true;
+    const metrics = state.data.config.metrics.filter(m => m.active && m.roleId === 'scheduling' && m.cadence === 'weekly' && D.SCHEDULING_IDS.includes(m.id) && m.kind === 'number');
+    for (const m of metrics) if (applyCalculatedField(m, defaults.metrics[m.id], defaults)) filled = true;
     updateDynamicGoals();
     if (filled) markDirty();
-    const blocked = Object.values(defaults.metrics).some(value => value.blocked), stamp = new Date(defaults.calculatedAt).toLocaleString('en-US', { timeZone: D.TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-    $('#scheduling-status').textContent = `${defaults.source === 'AxisCare' ? 'AxisCare' : 'Sample records'} calculated ${stamp} ET from ${defaults.includedVisits} scheduled visits. ${blocked ? 'Some defaults need review; affected fields were preserved.' : 'Blank, untouched fields are filled.'} Review and save to update your KPI cards.`;
+    $('#scheduling-status').innerHTML = schedulingStatus(defaults, metrics);
   } catch (error) { if (matches()) $('#scheduling-status').textContent = error.message + ' Existing values are unchanged; manual entry remains available.'; }
   finally { if (matches() && button?.isConnected) button.disabled = false; }
 }
