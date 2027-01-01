@@ -60,6 +60,28 @@ export const hiringFieldIds = cadence => cadence === 'weekly' ? { hired: 'hired-
 export const timeToHireId = cadence => cadence === 'weekly' ? 'time-to-hire-weekly' : 'time-to-hire';
 export const TIME_TO_HIRE_METHOD = 'interview-to-start-started-exclude-dnr-v2';
 export const SCHEDULING_IDS = ['billable', 'payroll', 'census', 'active-caregivers'];
+export const TERMINATION_METHOD = 'weekly-formal-termination-date-v1';
+const TERMINATION_DESCRIPTION = 'Unique AxisCare caregivers whose formal termination date falls in this Sunday–Saturday week. Includes DNR caregivers with an actual termination date. Inactive or DNR status alone is not a termination. Saved values and manual edits are preserved.';
+const OVERTIME_DESCRIPTION = 'Unbillable overtime hours = payroll overtime hours minus billable overtime hours for the same reporting week, with a minimum of zero. The documented AxisCare API does not expose these overtime totals; enter verified report totals in the calculator or enter this KPI manually.';
+export const MARKETING_IDS = ['marketing-interactions', 'marketing-new-leads', 'marketing-assessments', 'marketing-agreements'];
+export function welcomeHomeSettings() { return { communityIds: [], interactionTypeIds: [], assessmentTypeIds: [], saleDateColumn: '' }; }
+export const normalizeExportColumn = value => String(value).trim().replace(/^\ufeff/, '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[\s-]+/g, '_');
+export function validateWelcomeHomeSettings(settings) {
+  const keys = ['communityIds', 'interactionTypeIds', 'assessmentTypeIds', 'saleDateColumn'];
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings) || Object.keys(settings).some(key => !keys.includes(key))) throw Error('Invalid WelcomeHome settings. Store the API token only in Netlify.');
+  for (const key of keys.slice(0, 3)) if (!Array.isArray(settings[key]) || settings[key].length > (key === 'communityIds' ? 20 : 100) || settings[key].some(id => !Number.isSafeInteger(id) || id <= 0) || new Set(settings[key]).size !== settings[key].length) throw Error('WelcomeHome selections need unique positive whole IDs.');
+  if (typeof settings.saleDateColumn !== 'string' || settings.saleDateColumn.length > 80 || settings.saleDateColumn && !/^[A-Za-z][A-Za-z0-9_ .-]*$/.test(settings.saleDateColumn)) throw Error('Invalid WelcomeHome Sale-date column.');
+  if (['created_at', 'updated_at', 'status_changed_at', 'stage_changed_at', 'initial_contact_at', 'last_contact_at', 'next_activity_scheduled_at'].includes(normalizeExportColumn(settings.saleDateColumn))) throw Error('Use a retained Sale milestone date, not a generic record, status or stage-change timestamp.');
+  return settings;
+}
+export function marketingMetrics() {
+  return [
+    metric(MARKETING_IDS[0], 'marketing', 'Interactions · completed', 'weekly', 'count', goal(), { description: 'WelcomeHome activities completed during this Sunday–Saturday week. Counts all completed activity types unless selected types are configured in Administration. Scheduled or discarded activities are excluded.' }),
+    metric(MARKETING_IDS[1], 'marketing', 'New leads', 'weekly', 'count', goal(), { description: 'WelcomeHome prospect records created during this reporting week. Excludes drafts, discarded records and merged duplicates. Later closure or move-in does not remove a lead from its creation week.' }),
+    metric(MARKETING_IDS[2], 'marketing', 'Assessments performed', 'weekly', 'count', goal(), { description: 'WelcomeHome Assessment activities whose completed_at date falls in this reporting week. An exact, unique Assessment type is detected automatically; select types in Administration to override it.' }),
+    metric(MARKETING_IDS[3], 'marketing', 'Client agreements · Sale', 'weekly', 'count', goal(), { description: 'Prospects reaching Sale during this reporting week, using a verified retained Sale milestone date from the WelcomeHome export. Current stage alone has no weekly date; leave manual unless a suitable date column is configured.' })
+  ];
+}
 export const SCHEDULING_METHOD = 'scheduled-shift-start-visit-flags-v3';
 const BILLABLE_DESCRIPTION = 'Full scheduled hours for eligible visits starting in this Sunday–Saturday week, including open billable visits and hours after Saturday midnight. Uses explicit visit eligibility when available, otherwise linked schedule settings. Standalone visits require their own eligibility flags. Review adjustments before saving.';
 export function timeToHireMetric(cadence = 'monthly') {
@@ -79,6 +101,8 @@ export function monthlyRetentionMetric() {
 }
 export function upgradeConfig(input) {
   const config = structuredClone(input);
+  for (const m of marketingMetrics()) if (!config.metrics.some(existing => existing.id === m.id)) config.metrics.push(m);
+  if (!config.welcomeHome) config.welcomeHome = welcomeHomeSettings();
   if (!config.metrics.some(m => m.id === 'monthly-retention')) config.metrics.push(monthlyRetentionMetric());
   for (const m of weeklyHiringMetrics()) if (!config.metrics.some(existing => existing.id === m.id)) config.metrics.push(m);
   for (const m of [timeToHireMetric('weekly'), activeCaregiversMetric()]) if (!config.metrics.some(existing => existing.id === m.id)) config.metrics.push(m);
@@ -100,23 +124,27 @@ export function upgradeConfig(input) {
   if (caregivers?.description === 'Unique caregivers assigned to non-removed visits overlapping this Sunday–Saturday week. Goal equals this same week’s active client census. Current Active/Inactive status is not used.') caregivers.description = activeCaregiversMetric().description;
   const billable = config.metrics.find(m => m.id === 'billable');
   if (['Scheduled visit hours eligible for billing, including open visits. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.', 'Full scheduled hours for eligible visits starting in this Sunday–Saturday week, including open billable visits and hours after Saturday midnight. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.'].includes(billable?.description)) billable.description = BILLABLE_DESCRIPTION;
-  config.version = Math.max(5, config.version || 1);
+  const terminations = config.metrics.find(m => m.id === 'terminations'), overtime = config.metrics.find(m => m.id === 'overtime');
+  if (terminations && !terminations.description) terminations.description = TERMINATION_DESCRIPTION;
+  if (overtime && !overtime.description) overtime.description = OVERTIME_DESCRIPTION;
+  config.version = Math.max(6, config.version || 1);
   return config;
 }
 export function defaultConfig() {
-  return { version: 5, roles: structuredClone(ROLES), metrics: [
+  return { version: 6, welcomeHome: welcomeHomeSettings(), roles: structuredClone(ROLES), metrics: [
     metric('contacts', 'marketing', 'Contacts per day', 'weekly', 'contacts/day', goal(10, null, { stretch: 15 }), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total contacts', denominatorLabel: 'Working days', description: 'Average contacts per working day. Enter total contacts and days worked. 10 is the minimum; 15 is a stretch goal, so exceeding 15 still meets the goal.' }),
     metric('referrals', 'marketing', 'Referrals', 'weekly', 'count', goal(4)),
     metric('marketing-conversion', 'marketing', 'Assessment-to-sale conversion', 'weekly', 'percent', goal(75), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Assessments converted to sales', denominatorLabel: 'Assessments in the same cohort', description: 'Use the same assessment cohort in both counts. A zero denominator is not a 0% result.' }),
     metric('new-clients', 'marketing', 'New clients', 'weekly', 'count', goal(3)),
     metric('condition-hours', 'marketing', 'Hours added · condition changes', 'monthly', 'hours', goal(), { description: 'Additional hours for existing clients following a condition change.' }),
+    ...marketingMetrics(),
     metric('billable', 'scheduling', 'Billable hours', 'weekly', 'hours', goal(1000), { description: BILLABLE_DESCRIPTION }),
     metric('payroll', 'scheduling', 'Payroll hours', 'weekly', 'hours', goal(null, null, { dynamic: 'billable', offset: 160 }), { description: 'Maximum = billable hours in this same week minus 160, with a floor of zero.' }),
-    metric('terminations', 'scheduling', 'Caregiver terminations', 'weekly', 'count', goal()),
+    metric('terminations', 'scheduling', 'Caregiver terminations', 'weekly', 'count', goal(), { description: TERMINATION_DESCRIPTION }),
     metric('census', 'scheduling', 'Active client census', 'weekly', 'count', goal(), { aggregation: 'latest', description: 'Unique clients with non-removed scheduled visits overlapping this reporting week. Dashboard shows the latest reported week; weekly averages are shown separately.' }),
     activeCaregiversMetric(),
     metric('missed', 'scheduling', 'Missed shift hours', 'weekly', 'hours', goal()),
-    metric('overtime', 'scheduling', 'Unbillable overtime', 'weekly', 'hours', goal(null, 40, { strict: true })),
+    metric('overtime', 'scheduling', 'Unbillable overtime', 'weekly', 'hours', goal(null, 40, { strict: true }), { description: OVERTIME_DESCRIPTION }),
     metric('call-cycle', 'care', 'Client call cycle', 'weekly', 'count', goal(30)),
     metric('assessments', 'care', 'Client assessments', 'weekly', 'count', goal(3), { description: 'Sales / intake assessments. RN clinical assessments are tracked separately below.' }),
     metric('care-conversion', 'care', 'Assessment-to-sale conversion', 'weekly', 'percent', goal(75), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Assessments converted to sales', denominatorLabel: 'Assessments in the same cohort' }),
@@ -263,6 +291,44 @@ export function calculateMonthlyRetention(caregivers, month) {
 export function retentionPrefill(current, touched, calculated) {
   if (!calculated || calculated.blocked || touched || current.numerator !== '' || current.denominator !== '') return null;
   return { numerator: calculated.numerator, denominator: calculated.denominator };
+}
+export function calculateWeeklyTerminations(caregivers, start) {
+  if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start Sunday.');
+  const end = periodEnd(start, 'weekly'), seen = new Map();
+  const issues = { invalidTerminationDates: 0, terminatedWithoutDate: 0, missingIds: 0, conflictingRecords: 0, duplicateRows: 0 };
+  let value = 0;
+  for (const caregiver of caregivers) {
+    const id = String(caregiver.id ?? '').trim();
+    if (!id) { issues.missingIds++; continue; }
+    const raw = caregiver.terminationDate, blank = raw == null || typeof raw === 'string' && !raw.trim();
+    const terminated = String(caregiver.status?.label ?? '').trim().toLowerCase() === 'terminated';
+    const signature = JSON.stringify([blank ? null : raw, blank && terminated]);
+    if (seen.has(id)) { issues.duplicateRows++; if (seen.get(id) !== signature) issues.conflictingRecords++; continue; }
+    seen.set(id, signature);
+    if (blank) { if (terminated) issues.terminatedWithoutDate++; continue; }
+    if (!validCalendarDate(raw)) { issues.invalidTerminationDates++; continue; }
+    if (raw >= start && raw <= end) value++;
+  }
+  const reasons = [];
+  if (issues.missingIds) reasons.push('Some caregiver records have no usable ID, so unique termination counts cannot be verified.');
+  if (issues.conflictingRecords) reasons.push('Duplicate caregiver records have conflicting termination dates. Refresh and review the source records.');
+  if (issues.invalidTerminationDates) reasons.push('Some formal termination dates are invalid, so their reporting week cannot be verified.');
+  if (issues.terminatedWithoutDate) reasons.push('Some caregivers marked Terminated have no formal termination date. Correct the dates or enter a verified weekly count manually.');
+  return { payloadVersion: 1, cadence: 'weekly', start, end, method: TERMINATION_METHOD, issues, metrics: { terminations: { value, blocked: reasons.length > 0, reasons, method: TERMINATION_METHOD } } };
+}
+export function terminationSources(values, defaults) {
+  if (!defaults?.configured || !values.terminations || !defaults.metrics?.terminations) return {};
+  const metric = defaults.metrics.terminations;
+  return { terminations: { source: !metric.blocked && values.terminations.value === metric.value ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: metric.method } };
+}
+export function calculateUnbillableOvertime(payrollHours, billableHours) {
+  if ([payrollHours, billableHours].some(value => typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 10000000)) throw Error('Overtime totals must be nonnegative hours within the allowed range.');
+  return Math.max(0, Math.round((payrollHours - billableHours) * 100) / 100);
+}
+export function overtimeSources(values, inputs, calculatedAt = new Date().toISOString()) {
+  if (!values.overtime) return {};
+  const matches = inputs && values.overtime.value === calculateUnbillableOvertime(inputs.payrollHours, inputs.billableHours);
+  return { overtime: { source: matches ? 'Entered overtime report totals' : 'Manual entry', calculatedAt, method: matches ? 'payroll-minus-billable-overtime-v1' : 'manual-overtime-v1' } };
 }
 export function normalizeSourceName(name) { return typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : ''; }
 export function referralSourceLabel(referral) {
@@ -541,6 +607,82 @@ export function schedulingSources(values, defaults) {
   if (!defaults?.configured) return {};
   return Object.fromEntries(SCHEDULING_IDS.filter(id => values[id] && defaults.metrics?.[id]).map(id => [id, { source: !defaults.metrics[id].blocked && values[id].value === defaults.metrics[id].value ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: defaults.metrics[id].method || defaults.method }]));
 }
+export function welcomeHomeTimestamp(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return NaN;
+  let value = raw.trim();
+  value = value.replace(/(\.\d{3})\d+/, '$1').replace(/ ([+-]\d{2})(\d{2})$/, '$1:$2');
+  // WelcomeHome documents UTC timestamps in exports. Explicit offsets remain
+  // authoritative; date-only values are handled separately for Sale dates.
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?: UTC)?$/.test(value)) value = value.replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T').replace(/ UTC$/, '') + 'Z';
+  else value = value.replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T');
+  return scheduledInstant(value);
+}
+export function calculateMarketingDefaults({ activities = [], prospects = [], start, settings, assessmentTypeIds = settings?.assessmentTypeIds || [], failures = {} }) {
+  validateWelcomeHomeSettings(settings);
+  if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start Sunday.');
+  const end = periodEnd(start, 'weekly'), from = zonedMidnight(start), until = zonedMidnight(addDays(start, 7));
+  const reasons = Object.fromEntries(MARKETING_IDS.map(id => [id, new Set()]));
+  const values = Object.fromEntries(MARKETING_IDS.map(id => [id, 0]));
+  const issue = (ids, message) => ids.forEach(id => reasons[id].add(message));
+  const activityIds = MARKETING_IDS.filter((id, i) => i === 0 || i === 2), prospectIds = MARKETING_IDS.filter((id, i) => i === 1 || i === 3);
+  if (!settings.communityIds.length) issue(MARKETING_IDS, 'Choose the WelcomeHome communities for this agency in Administration.');
+  if (failures.activities) issue(activityIds, failures.activities);
+  if (failures.prospects) issue(prospectIds, failures.prospects);
+  if (failures.saleDate) issue([MARKETING_IDS[3]], failures.saleDate);
+  if (failures.assessmentTypes) issue([MARKETING_IDS[2]], failures.assessmentTypes);
+  if (!assessmentTypeIds.length) issue([MARKETING_IDS[2]], 'A unique Assessment activity type could not be identified. Select the correct type in Administration.');
+  if (!settings.saleDateColumn) issue([MARKETING_IDS[3]], 'WelcomeHome exposes current stage but no documented Sale-entry date. Map a verified retained Sale-date export column in Administration, or enter the weekly total manually.');
+  const scope = new Set(settings.communityIds), interactionTypes = new Set(settings.interactionTypeIds), assessmentTypes = new Set(assessmentTypeIds);
+  function unique(rows, affected) {
+    const seen = new Map(), result = [];
+    for (const row of rows) {
+      if (!scope.has(row.communityId)) continue;
+      const id = String(row.id ?? ''), signature = JSON.stringify(row);
+      if (!id) { issue(affected, 'WelcomeHome returned records without IDs; complete counts cannot be verified.'); continue; }
+      if (seen.has(id)) { if (seen.get(id) !== signature) issue(affected, 'WelcomeHome returned conflicting copies of the same record. Refresh and review.'); continue; }
+      seen.set(id, signature); result.push(row);
+    }
+    return result;
+  }
+  for (const row of unique(activities, activityIds)) {
+    if (row.discarded || row.completedAt == null || String(row.completedAt).trim() === '') continue;
+    const instant = welcomeHomeTimestamp(row.completedAt), interaction = !interactionTypes.size || interactionTypes.has(row.typeId), assessment = assessmentTypes.has(row.typeId);
+    if (!Number.isFinite(instant)) { issue([...(interaction || !Number.isSafeInteger(row.typeId) ? [MARKETING_IDS[0]] : []), ...(assessment || !Number.isSafeInteger(row.typeId) ? [MARKETING_IDS[2]] : [])], 'Some completed activities have an invalid completion timestamp.'); continue; }
+    if (instant < from || instant >= until) continue;
+    if (!Number.isSafeInteger(row.typeId)) {
+      if (interactionTypes.size) issue([MARKETING_IDS[0]], 'Some completed activities have no readable activity type.');
+      issue([MARKETING_IDS[2]], 'Some completed activities have no readable activity type.');
+    }
+    if (interaction) values[MARKETING_IDS[0]]++;
+    if (assessment) values[MARKETING_IDS[2]]++;
+  }
+  for (const row of unique(prospects, prospectIds)) {
+    if (row.discarded || row.merged || row.status === 'draft') continue;
+    if (!['open', 'closed', 'moved_in', 'marketing_qualified'].includes(row.status)) { issue(prospectIds, 'Some prospect records have an unrecognized status.'); continue; }
+    const created = welcomeHomeTimestamp(row.createdAt);
+    if (!Number.isFinite(created)) issue([MARKETING_IDS[1]], 'Some prospects have an invalid creation timestamp.');
+    else if (created >= from && created < until) values[MARKETING_IDS[1]]++;
+    if (!settings.saleDateColumn || row.saleDate == null || String(row.saleDate).trim() === '') continue;
+    const sale = String(row.saleDate).trim();
+    if (validCalendarDate(sale)) { if (sale >= start && sale <= end) values[MARKETING_IDS[3]]++; }
+    else {
+      const instant = welcomeHomeTimestamp(sale);
+      if (!Number.isFinite(instant)) issue([MARKETING_IDS[3]], 'Some Sale milestone dates are invalid. Correct the verified date column or enter the weekly total manually.');
+      else if (instant >= from && instant < until) values[MARKETING_IDS[3]]++;
+    }
+  }
+  const methods = ['welcomehome-completed-activities-v1', 'welcomehome-prospects-created-v1', 'welcomehome-assessments-completed-v1', 'welcomehome-sale-milestone-v1'];
+  return { payloadVersion: 1, method: 'welcomehome-weekly-v1', cadence: 'weekly', start, end, metrics: Object.fromEntries(MARKETING_IDS.map((id, index) => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], method: methods[index] }])) };
+}
+export function marketingSources(values, defaults) {
+  if (!defaults?.configured) return {};
+  return Object.fromEntries(MARKETING_IDS.filter(id => values[id] && defaults.metrics?.[id]).map(id => [id, { source: !defaults.metrics[id].blocked && values[id].value === defaults.metrics[id].value ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: defaults.metrics[id].method }]));
+}
+export function demoMarketingDefaults(start, settings = { communityIds: [1], interactionTypeIds: [], assessmentTypeIds: [2], saleDateColumn: 'sale_entered_at' }) {
+  const activities = Array.from({ length: 54 }, (_, n) => ({ id: n + 1, communityId: 1, typeId: n < 4 ? 2 : 1, completedAt: new Date(zonedMidnight(addDays(start, n % 7)) + 14 * 3600000).toISOString(), discarded: false }));
+  const prospects = Array.from({ length: 6 }, (_, n) => ({ id: n + 1, communityId: 1, createdAt: new Date(zonedMidnight(addDays(start, n)) + 16 * 3600000).toISOString(), status: n === 5 ? 'closed' : 'open', saleDate: n < 2 ? addDays(start, n) : '', discarded: false, merged: false }));
+  return calculateMarketingDefaults({ activities, prospects, start, settings, assessmentTypeIds: settings.assessmentTypeIds.length ? settings.assessmentTypeIds : [2] });
+}
 export function demoCaregivers() {
   const rows = [];
   for (let i = -25; i <= -1; i++) for (let n = 0; n < 16; n++) {
@@ -566,6 +708,7 @@ export function demoSchedulingDefaults(start) {
 }
 export function validateConfig(config, previous = null) {
   if (!config || !Array.isArray(config.roles) || !Array.isArray(config.metrics) || config.metrics.length > 100 || config.roles.length !== 4) throw Error('Invalid configuration. Keep the four roles and at most 100 KPIs.');
+  if (config.welcomeHome != null) validateWelcomeHomeSettings(config.welcomeHome);
   const ids = new Set();
   for (const role of config.roles) if (!ROLES.some(r => r.id === role.id && r.color === role.color && r.icon === role.icon) || typeof role.name !== 'string' || role.name.length < 1 || role.name.length > 80 || typeof role.short !== 'string' || role.short.length > 40 || typeof role.description !== 'string' || role.description.length > 200) throw Error('Invalid role.');
   if (new Set(config.roles.map(r => r.id)).size !== 4) throw Error('Duplicate role.');
@@ -601,6 +744,11 @@ export function validateEntry(entry, config, now = today()) {
   if (entry.start !== (entry.cadence === 'weekly' ? weekStart(entry.start) : monthStart(entry.start))) throw Error('Weeks must start Sunday; months must start on day 1.');
   if (periodEnd(entry.start, entry.cadence) >= now) throw Error('Enter completed reporting periods only.');
   if (typeof entry.notes !== 'string' || entry.notes.length > 2000 || !entry.values || typeof entry.values !== 'object' || Array.isArray(entry.values)) throw Error('Invalid values or notes.');
+  if (entry.overtimeInputs != null) {
+    const inputs = entry.overtimeInputs;
+    if (entry.roleId !== 'scheduling' || entry.cadence !== 'weekly' || typeof inputs !== 'object' || Array.isArray(inputs) || Object.keys(inputs).length !== 2 || !('payrollHours' in inputs) || !('billableHours' in inputs)) throw Error('Invalid overtime inputs. Use payroll and billable overtime hours on a weekly Scheduler report.');
+    calculateUnbillableOvertime(inputs.payrollHours, inputs.billableHours);
+  }
   const metrics = config.metrics.filter(m => m.roleId === entry.roleId && m.cadence === entry.cadence);
   for (const [id, cell] of Object.entries(entry.values)) {
     const m = metrics.find(m => m.id === id);
@@ -623,6 +771,7 @@ export function validateEntry(entry, config, now = today()) {
 }
 export function buildDemo() {
   const config = defaultConfig(), entries = {}, caregivers = demoCaregivers();
+  config.welcomeHome = { communityIds: [1], interactionTypeIds: [], assessmentTypeIds: [2], saleDateColumn: 'sale_entered_at' };
   let seed = 839;
   const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
   const range = { start: shiftMonth(today(), -14), end: today() };
@@ -645,6 +794,10 @@ export function buildDemo() {
         else values[m.id] = { numerator: val * 5, denominator: 5 };
       } else values[m.id] = { value: val };
       goals[m.id] = structuredClone(m.goal);
+    }
+    if (cadence === 'weekly' && role.id === 'marketing') {
+      const defaults = demoMarketingDefaults(start, config.welcomeHome);
+      for (const id of MARKETING_IDS) values[id] = { value: defaults.metrics[id].value };
     }
     if (cadence === 'monthly' && role.id === 'recruiting') {
       const defaults = calculateRecruitingDefaults(caregivers, start);

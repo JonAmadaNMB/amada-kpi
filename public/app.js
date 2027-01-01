@@ -30,6 +30,10 @@ const state = { tab: 'dashboard', role: 'all', entryRole: 'marketing', cadence: 
 const DEMO_KEY = 'amada-care-demo-v1';
 const retentionCache = new Map();
 const schedulingCache = new Map();
+const terminationCache = new Map();
+let terminationRequest = 0;
+const marketingCache = new Map();
+let welcomeHomeOptions = null;
 let entryEpoch = 0, retentionTouched = new Set();
 let dashboardEpoch = 0;
 const hiringRangeCache = new Map();
@@ -44,7 +48,7 @@ function demoRead() {
   if (!demoStorage) data = memoryDemo ??= D.buildDemo();
   else { const saved = localStorage.getItem(DEMO_KEY); data = saved ? JSON.parse(saved) : D.buildDemo(); }
   data.config = D.upgradeConfig(data.config);
-  data.integrations = { axisCareRetention: true, axisCareScheduling: true };
+  data.integrations = { axisCareRetention: true, axisCareScheduling: true, welcomeHome: true };
   return data;
 }
 function demoWrite(data) { if (!demoStorage) { memoryDemo = data; return; } try { localStorage.setItem(DEMO_KEY, JSON.stringify(data)); } catch { throw Error('This browser could not save the demo. Your draft is still on screen. Free some browser storage and try again.'); } }
@@ -58,7 +62,7 @@ async function api(path, method = 'GET', body) {
 async function load() {
   try {
     state.data = state.demo ? demoRead() : await api('state');
-    state.dirty = false; render();
+    welcomeHomeOptions = null; state.dirty = false; render();
   } catch (e) { gate(e); }
 }
 function brand() { return `<img class="brand-logo" src="${BRAND_LOGO}" alt="Amada Senior Care"/><div class="brand-product">CARE PERFORMANCE <span>WORKSPACE</span></div>`; }
@@ -197,10 +201,84 @@ function schedulingPanel() {
   if (state.entryRole !== 'scheduling' || state.cadence !== 'weekly') return '';
   return `<section class="retention-panel" aria-label="Automatic scheduling defaults"><div class="retention-panel-title">${icon('refresh')}<strong>Weekly schedule defaults</strong><button type="button" class="text-button" data-action="refresh-scheduling" id="refresh-scheduling">Refresh from ${state.demo ? 'sample records' : 'AxisCare'}</button></div><p>Counts use people with non-removed scheduled visits in this week. The active-caregiver count excludes class DNR (Exclude from all shift recommendations). Billable and payroll hours count the full shift in the week its scheduled start falls, including hours after Saturday midnight. Carry-in shifts belong to the prior week. Billable hours include open billable visits; payroll hours require an assigned caregiver. Hours use scheduled times and explicit visit eligibility when available, otherwise the linked schedule settings. Standalone visits need their own eligibility flags from AxisCare. Review billing and payroll adjustments before saving.</p><div id="scheduling-status" role="status" aria-live="polite">Loading schedule defaults…</div></section>`;
 }
+function terminationPanel() {
+  if (state.entryRole !== 'scheduling' || state.cadence !== 'weekly' || !state.data.config.metrics.some(m => m.id === 'terminations' && m.active)) return '';
+  return `<section class="retention-panel" aria-label="Automatic termination defaults"><div class="retention-panel-title">${icon('refresh')}<strong>Weekly caregiver terminations</strong><button type="button" class="text-button" data-action="refresh-terminations" id="refresh-terminations">Refresh from ${state.demo ? 'sample records' : 'AxisCare'}</button></div><p>Counts unique caregivers with a formal termination date in this Sunday–Saturday week, including DNR caregivers and people without scheduled visits. Inactive or DNR status alone does not count. Uses the termination date currently stored in AxisCare; cleared or overwritten rehire history cannot be reconstructed.</p><div id="termination-status" role="status" aria-live="polite">Loading termination defaults…</div></section>`;
+}
+async function loadTerminationDefaults({ refresh = false } = {}) {
+  if (state.tab !== 'entry' || state.entryRole !== 'scheduling' || state.cadence !== 'weekly') return;
+  const m = state.data.config.metrics.find(m => m.id === 'terminations' && m.active && m.roleId === 'scheduling' && m.cadence === 'weekly' && m.kind === 'number');
+  if (!m) return;
+  const request = ++terminationRequest, epoch = entryEpoch, start = state.entryStart, memo = `${state.demo ? 'demo' : 'live'}/${start}`;
+  const matches = () => request === terminationRequest && epoch === entryEpoch && state.tab === 'entry' && state.entryRole === 'scheduling' && state.cadence === 'weekly' && state.entryStart === start;
+  const button = $('#refresh-terminations'); if (button) button.disabled = true;
+  try {
+    let defaults = !refresh ? terminationCache.get(memo) : null;
+    if (defaults && Date.now() - Date.parse(defaults.calculatedAt) >= 6 * 60 * 60 * 1000) defaults = null;
+    if (!defaults) defaults = state.demo ? { ...D.calculateWeeklyTerminations(D.demoCaregivers(), start), configured: true, source: 'Sample records', calculatedAt: new Date().toISOString() } : await api(refresh ? 'terminations' : 'terminations?' + new URLSearchParams({ start }), refresh ? 'POST' : 'GET', refresh ? { start } : undefined);
+    if (!matches()) return;
+    if (!defaults.configured) { $('#termination-status').textContent = defaults.message; return; }
+    terminationCache.set(memo, defaults);
+    const calculation = defaults.metrics?.terminations;
+    if (applyCalculatedField(m, calculation, defaults)) markDirty();
+    const stamp = new Date(defaults.calculatedAt).toLocaleString('en-US', { timeZone: D.TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    $('#termination-status').textContent = `${defaults.source} calculated ${stamp} ET. ${calculation?.blocked ? calculation.reasons.join(' ') + ' Existing values are preserved.' : D.format(calculation?.value) + ' formal termination(s) in this week. Blank, untouched fields have been filled.'} Review and save to update the dashboard.`;
+  } catch (error) { if (matches()) $('#termination-status').textContent = error.message + ' Existing values are unchanged; manual entry remains available.'; }
+  finally { if (matches() && button?.isConnected) button.disabled = false; }
+}
+function overtimeCalculator(existing) {
+  return `<div class="overtime-calculator"><p class="field-description">Enter verified overtime hours from your AxisCare reports for this week. Automatic overtime totals are unavailable in the documented API. These inputs are overtime hours, not total scheduled hours.</p><div class="overtime-inputs"><label for="payroll-overtime">Payroll overtime hours<input id="payroll-overtime" name="overtime__payrollHours" type="number" inputmode="decimal" min="0" max="10000000" step="any" placeholder="—" value="${existing?.overtimeInputs?.payrollHours ?? ''}"/></label><label for="billable-overtime">Billable overtime hours<input id="billable-overtime" name="overtime__billableHours" type="number" inputmode="decimal" min="0" max="10000000" step="any" placeholder="—" value="${existing?.overtimeInputs?.billableHours ?? ''}"/></label></div><output id="overtime-preview" aria-live="polite"></output><button type="button" class="text-button" data-action="use-overtime" id="use-overtime">Use calculated overtime</button><p class="field-description">Payroll overtime − billable overtime, minimum 0. Applying replaces the KPI value above; both source totals are saved with this report.</p></div>`;
+}
+function readOvertimeInputs() {
+  const form = $('#entry-form'), payroll = form?.elements?.namedItem('overtime__payrollHours'), billable = form?.elements?.namedItem('overtime__billableHours');
+  if (!payroll || !billable) return undefined;
+  const p = payroll.value.trim(), b = billable.value.trim();
+  if (p === '' && b === '') return null;
+  if (p === '' || b === '') throw Error('Overtime calculator: enter both overtime totals, or leave both blank.');
+  const result = { payrollHours: Number(p), billableHours: Number(b) };
+  D.calculateUnbillableOvertime(result.payrollHours, result.billableHours);
+  return result;
+}
+function updateOvertimePreview() {
+  const output = $('#overtime-preview'), button = $('#use-overtime');
+  if (!output || !button) return;
+  try {
+    const inputs = readOvertimeInputs();
+    button.disabled = !inputs;
+    output.textContent = inputs ? D.format(D.calculateUnbillableOvertime(inputs.payrollHours, inputs.billableHours), 'hours') + ' hours unbillable overtime' : 'Enter both totals to calculate.';
+  } catch (error) { button.disabled = true; output.textContent = error.message; }
+}
 function entryWeeklyAverages() {
   if (state.cadence !== 'weekly') return '';
   const metrics = state.data.config.metrics.filter(m => m.active && m.roleId === state.entryRole && m.cadence === 'weekly');
   return `<section class="panel weekly-averages-panel"><h3>Saved weekly averages</h3><p>${D.shortDate(state.range.start)} – ${D.longDate(state.range.end)}</p>${metrics.map(m => { const summary = D.summary(m, state.data.entries, state.range); return `<div><span>${esc(m.name)}</span>${weeklyAverageCaption(m, summary) || '<span class="muted">No numeric weeks reported</span>'}</div>`; }).join('')}<p>Uses the dashboard date range and saved weekly values. Entered zeroes count; blank weeks and N/A rates are excluded. Rate totals on the dashboard remain weighted.</p></section>`;
+}
+const marketingMemoKey = () => (state.demo ? 'demo/' : 'live/') + state.entryStart + '/' + JSON.stringify(state.data.config.welcomeHome);
+function marketingPanel() {
+  if (state.entryRole !== 'marketing' || state.cadence !== 'weekly') return '';
+  return `<section class="retention-panel" aria-label="Automatic marketing defaults"><div class="retention-panel-title">${icon('refresh')}<strong>WelcomeHome weekly defaults</strong><button type="button" class="text-button" data-action="refresh-marketing" id="refresh-marketing">Refresh from ${state.demo ? 'sample records' : 'WelcomeHome'}</button></div><p>Interactions use completed activities; new leads use prospect creation dates. Assessments use completed Assessment activities. Sale-stage agreements need a verified retained Sale date to place them in a week. Original contacts/day, referrals, new clients and cohort conversion remain separately editable.</p><div id="marketing-status" role="status" aria-live="polite">Loading WelcomeHome defaults…</div></section>`;
+}
+async function loadMarketingDefaults({ refresh = false } = {}) {
+  if (state.tab !== 'entry' || state.entryRole !== 'marketing' || state.cadence !== 'weekly') return;
+  const epoch = entryEpoch, start = state.entryStart, memo = marketingMemoKey();
+  const matches = () => state.tab === 'entry' && state.entryRole === 'marketing' && state.cadence === 'weekly' && state.entryStart === start && entryEpoch === epoch && marketingMemoKey() === memo;
+  const button = $('#refresh-marketing'); if (button) button.disabled = true;
+  try {
+    let defaults = !refresh ? marketingCache.get(memo) : null;
+    if (defaults && Date.now() - Date.parse(defaults.calculatedAt) >= 6 * 60 * 60 * 1000) defaults = null;
+    if (!defaults) defaults = state.demo ? { ...D.demoMarketingDefaults(start, state.data.config.welcomeHome), configured: true, source: 'Sample records', calculatedAt: new Date().toISOString() } : await api(refresh ? 'marketing' : 'marketing?' + new URLSearchParams({ start }), refresh ? 'POST' : 'GET', refresh ? { start } : undefined);
+    if (!matches()) return;
+    if (!defaults.configured) { $('#marketing-status').textContent = defaults.message + ' Manual entry remains available.'; return; }
+    marketingCache.set(memo, defaults);
+    const metrics = state.data.config.metrics.filter(m => m.active && m.roleId === 'marketing' && m.cadence === 'weekly' && D.MARKETING_IDS.includes(m.id));
+    let filled = false;
+    for (const m of metrics) if (applyCalculatedField(m, defaults.metrics?.[m.id], defaults)) filled = true;
+    if (filled) markDirty();
+    const blocked = metrics.filter(m => defaults.metrics?.[m.id]?.blocked), available = metrics.filter(m => defaults.metrics?.[m.id] && !defaults.metrics[m.id].blocked);
+    const stamp = new Date(defaults.calculatedAt).toLocaleString('en-US', { timeZone: D.TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    $('#marketing-status').innerHTML = `<p>${defaults.source === 'WelcomeHome' ? 'WelcomeHome' : 'Sample records'} calculated ${esc(stamp)} ET for this Sunday–Saturday week.</p>${available.length ? `<p>Available defaults: ${available.map(m => esc(m.name)).join(', ')}.</p>` : ''}${blocked.length ? `<ul class="scheduling-review-list">${blocked.map(m => `<li><strong>${esc(m.name)}:</strong> ${esc(defaults.metrics[m.id].reasons.join(' '))}</li>`).join('')}</ul>` : ''}<p>Saved values, entered zeroes and edits are preserved. Review and save to update the KPI cards.</p>`;
+  } catch (error) { if (matches()) $('#marketing-status').textContent = error.message + ' Existing values are unchanged; manual entry remains available.'; }
+  finally { if (matches() && button?.isConnected) button.disabled = false; }
 }
 function currentSourceRows() {
   return $$('.source-rows[data-metric="' + D.hiringFieldIds(state.cadence).sources + '"] .source-row').map(row => ({ name: $('[data-source="name"]', row).value, count: $('[data-source="count"]', row).value }));
@@ -298,8 +376,8 @@ function calculatedFieldHint(m, calculation, defaults) {
   const suffixes = m.kind === 'ratio' ? ['numerator', 'denominator'] : ['value'];
   const matches = suffixes.every(key => { const input = form.elements.namedItem(m.id + '__' + key); return input && input.value !== '' && Number(input.value) === calculation[key]; });
   const eligibilityNote = m.kind === 'ratio' ? ' Excludes hires without a start date and current class DNR.' + (calculation.excludedWithoutStartDate != null ? ' Excluded: ' + D.format(calculation.excludedWithoutStartDate) + ' without a start date; ' + D.format(calculation.excludedDnr) + ' DNR.' : '') : '';
-  const value = m.kind === 'ratio' ? calculation.denominator ? `${D.format(calculation.numerator / calculation.denominator, m.unit)} days · ${calculation.numerator} days / ${calculation.denominator} hires` : 'N/A · no eligible caregivers with a start date' : D.format(calculation.value, m.unit) + (m.unit === 'hours' ? ' scheduled hours' : ' people');
-  target.innerHTML = `<span><strong>${defaults.source === 'AxisCare' ? 'AxisCare' : 'Sample records'}: ${value}</strong><small>${m.kind === 'ratio' ? 'Interview-to-start calendar days for eligible hires in this period. ' : ''}${matches ? 'Matches the calculated default.' : 'Saved and manually entered values are preserved.'}${esc(eligibilityNote)}</small></span>${!matches ? `<button type="button" class="text-button" data-action="use-calculated" data-value="${m.id}">Use calculated value</button>` : ''}`;
+  const value = m.kind === 'ratio' ? calculation.denominator ? `${D.format(calculation.numerator / calculation.denominator, m.unit)} days · ${calculation.numerator} days / ${calculation.denominator} hires` : 'N/A · no eligible caregivers with a start date' : D.format(calculation.value, m.unit) + (m.unit === 'hours' ? ' scheduled hours' : m.roleId === 'marketing' ? ' records' : ' people');
+  target.innerHTML = `<span><strong>${['AxisCare', 'WelcomeHome'].includes(defaults.source) ? defaults.source : 'Sample records'}: ${value}</strong><small>${m.kind === 'ratio' ? 'Interview-to-start calendar days for eligible hires in this period. ' : ''}${matches ? 'Matches the calculated default.' : 'Saved and manually entered values are preserved.'}${esc(eligibilityNote)}</small></span>${!matches ? `<button type="button" class="text-button" data-action="use-calculated" data-value="${m.id}">Use calculated value</button>` : ''}`;
 }
 function applyCalculatedField(m, calculation, defaults, explicit = false) {
   if (!calculation || !m.active) return false;
@@ -371,10 +449,13 @@ function entryView() {
   const fields = D.hiringFieldIds(state.cadence);
   sourceEntryState = { saved: existing?.values[fields.sources] != null, reportedEmpty: existing?.values[fields.sources]?.sources?.length === 0 };
   const metrics = config.metrics.filter(m => m.active && m.roleId === role.id && m.cadence === state.cadence);
-  $('#main').innerHTML = `<div class="page-heading"><div><p class="eyebrow">SMALL INPUTS. MEANINGFUL PROGRESS.</p><h1>Make your work <span>count.</span></h1><p class="subtitle">One report at a time. A stronger picture of care.</p></div><span class="badge ${state.demo ? 'amber' : 'green'}">${state.demo ? 'Sample data' : 'Shared with your team'}</span></div>${roleTabs(state.entryRole, 'entry-role')}<div class="entry-layout"><section class="panel entry-panel"><div class="report-toolbar"><div class="segmented" role="group" aria-label="Reporting cadence"><button data-action="cadence" data-value="weekly" class="${state.cadence === 'weekly' ? 'selected' : ''}">Weekly</button><button data-action="cadence" data-value="monthly" class="${state.cadence === 'monthly' ? 'selected' : ''}">Monthly</button></div><label class="period-picker">${state.cadence === 'weekly' ? 'Week starting Sunday' : 'Reporting month'}<input id="entry-period" type="${state.cadence === 'weekly' ? 'date' : 'month'}" value="${state.cadence === 'weekly' ? state.entryStart : state.entryStart.slice(0, 7)}" max="${state.cadence === 'weekly' ? D.addDays(D.weekStart(D.today()), -7) : D.shiftMonth(D.today(), -1).slice(0, 7)}" min="${state.cadence === 'weekly' ? '2020-01-05' : '2020-01'}"/></label></div><div class="report-title"><h2>${state.cadence === 'weekly' ? D.shortDate(state.entryStart) + ' – ' + D.longDate(D.periodEnd(state.entryStart, state.cadence)) : D.monthLabel(state.entryStart)}</h2><p>Due ${D.longDate(D.dueDate(state.entryStart, state.cadence))} <span>·</span> ${existing ? 'Previously saved · edit to update' : 'Ready for your first entry'}</p></div>${retentionPanel()}${schedulingPanel()}<form id="entry-form" novalidate><div class="entry-fields">${metrics.map(m => entryField(m, existing?.values[m.id], existing)).join('') || '<div class="empty-state">No KPIs use this cadence for this role. Choose the other cadence or add one in Administration.</div>'}</div>${metrics.length ? `<label class="notes-label" for="notes">Context & notes <span>Optional · team-level information only</span></label><textarea id="notes" name="notes" rows="3" maxlength="2000" placeholder="What helped? What needs attention? Please keep client and caregiver names out of these notes.">${esc(existing?.notes)}</textarea><div class="save-footer"><div><span id="draft-state">${existing ? 'Saved report' : 'No changes yet'}</span><small>Blank = not reported. Enter 0 for a true zero.</small></div><button class="button primary" type="submit">${icon('check')}Save ${state.cadence === 'weekly' ? 'weekly' : 'monthly'} report</button></div><p id="entry-error" class="form-error" role="alert"></p>` : ''}</form></section><aside class="entry-aside"><div class="panel reporting-guide"><div class="guide-glyph">${icon('calendar')}</div><p class="eyebrow">A RHYTHM THAT WORKS</p><h3>Know your reporting dates.</h3><div class="guide-row"><span>01</span><div><strong>Weekly check-in</strong><p>Sunday through Saturday. Enter on the following Monday.</p></div></div><div class="guide-row"><span>02</span><div><strong>Monthly reflection</strong><p>Enter the prior calendar month on the first Monday of the new month.</p></div></div><div class="guide-note">${icon('clock')} All reporting uses Eastern Time.</div></div><div class="panel due-panel"><h3>Latest reports due</h3>${['weekly', 'monthly'].map(c => { const start = D.latestDue(c), record = entries[D.entryKey(role.id, c, start)], relevant = config.metrics.filter(m => m.active && m.roleId === role.id && m.cadence === c), filled = relevant.filter(m => D.numeric(m, record?.values[m.id]) != null).length; return `<button class="due-item" data-action="due" data-value="${c}" ${!relevant.length ? 'disabled' : ''}><div><strong>${c === 'weekly' ? 'Weekly' : 'Monthly'} <span>${filled}/${relevant.length}</span></strong><small>${c === 'weekly' ? D.shortDate(start) + ' – ' + D.shortDate(D.periodEnd(start, c)) : D.monthLabel(start)}</small></div><span class="due-state ${filled === relevant.length && relevant.length ? 'done' : ''}">${icon(filled === relevant.length && relevant.length ? 'check' : 'arrow')}</span></button>`; }).join('')}</div>${entryWeeklyAverages()}<p class="aside-note">Saving updates this role and period. Existing reports keep their original goal snapshots, even when you adjust future goals.</p></aside></div>`;
+  $('#main').innerHTML = `<div class="page-heading"><div><p class="eyebrow">SMALL INPUTS. MEANINGFUL PROGRESS.</p><h1>Make your work <span>count.</span></h1><p class="subtitle">One report at a time. A stronger picture of care.</p></div><span class="badge ${state.demo ? 'amber' : 'green'}">${state.demo ? 'Sample data' : 'Shared with your team'}</span></div>${roleTabs(state.entryRole, 'entry-role')}<div class="entry-layout"><section class="panel entry-panel"><div class="report-toolbar"><div class="segmented" role="group" aria-label="Reporting cadence"><button data-action="cadence" data-value="weekly" class="${state.cadence === 'weekly' ? 'selected' : ''}">Weekly</button><button data-action="cadence" data-value="monthly" class="${state.cadence === 'monthly' ? 'selected' : ''}">Monthly</button></div><label class="period-picker">${state.cadence === 'weekly' ? 'Week starting Sunday' : 'Reporting month'}<input id="entry-period" type="${state.cadence === 'weekly' ? 'date' : 'month'}" value="${state.cadence === 'weekly' ? state.entryStart : state.entryStart.slice(0, 7)}" max="${state.cadence === 'weekly' ? D.addDays(D.weekStart(D.today()), -7) : D.shiftMonth(D.today(), -1).slice(0, 7)}" min="${state.cadence === 'weekly' ? '2020-01-05' : '2020-01'}"/></label></div><div class="report-title"><h2>${state.cadence === 'weekly' ? D.shortDate(state.entryStart) + ' – ' + D.longDate(D.periodEnd(state.entryStart, state.cadence)) : D.monthLabel(state.entryStart)}</h2><p>Due ${D.longDate(D.dueDate(state.entryStart, state.cadence))} <span>·</span> ${existing ? 'Previously saved · edit to update' : 'Ready for your first entry'}</p></div>${retentionPanel()}${schedulingPanel()}${terminationPanel()}${marketingPanel()}<form id="entry-form" novalidate><div class="entry-fields">${metrics.map(m => entryField(m, existing?.values[m.id], existing)).join('') || '<div class="empty-state">No KPIs use this cadence for this role. Choose the other cadence or add one in Administration.</div>'}</div>${metrics.length ? `<label class="notes-label" for="notes">Context & notes <span>Optional · team-level information only</span></label><textarea id="notes" name="notes" rows="3" maxlength="2000" placeholder="What helped? What needs attention? Please keep client and caregiver names out of these notes.">${esc(existing?.notes)}</textarea><div class="save-footer"><div><span id="draft-state">${existing ? 'Saved report' : 'No changes yet'}</span><small>Blank = not reported. Enter 0 for a true zero.</small></div><button class="button primary" type="submit">${icon('check')}Save ${state.cadence === 'weekly' ? 'weekly' : 'monthly'} report</button></div><p id="entry-error" class="form-error" role="alert"></p>` : ''}</form></section><aside class="entry-aside"><div class="panel reporting-guide"><div class="guide-glyph">${icon('calendar')}</div><p class="eyebrow">A RHYTHM THAT WORKS</p><h3>Know your reporting dates.</h3><div class="guide-row"><span>01</span><div><strong>Weekly check-in</strong><p>Sunday through Saturday. Enter on the following Monday.</p></div></div><div class="guide-row"><span>02</span><div><strong>Monthly reflection</strong><p>Enter the prior calendar month on the first Monday of the new month.</p></div></div><div class="guide-note">${icon('clock')} All reporting uses Eastern Time.</div></div><div class="panel due-panel"><h3>Latest reports due</h3>${['weekly', 'monthly'].map(c => { const start = D.latestDue(c), record = entries[D.entryKey(role.id, c, start)], relevant = config.metrics.filter(m => m.active && m.roleId === role.id && m.cadence === c), filled = relevant.filter(m => D.numeric(m, record?.values[m.id]) != null).length; return `<button class="due-item" data-action="due" data-value="${c}" ${!relevant.length ? 'disabled' : ''}><div><strong>${c === 'weekly' ? 'Weekly' : 'Monthly'} <span>${filled}/${relevant.length}</span></strong><small>${c === 'weekly' ? D.shortDate(start) + ' – ' + D.shortDate(D.periodEnd(start, c)) : D.monthLabel(start)}</small></div><span class="due-state ${filled === relevant.length && relevant.length ? 'done' : ''}">${icon(filled === relevant.length && relevant.length ? 'check' : 'arrow')}</span></button>`; }).join('')}</div>${entryWeeklyAverages()}<p class="aside-note">Saving updates this role and period. Existing reports keep their original goal snapshots, even when you adjust future goals.</p></aside></div>`;
   updateDynamicGoals();
   void loadRetentionDefaults();
   void loadSchedulingDefaults();
+  void loadTerminationDefaults();
+  updateOvertimePreview();
+  void loadMarketingDefaults();
 }
 function entryField(m, cell, existing) {
   const g = D.resolvedGoal(m, existing), rate = m.unit === 'percent';
@@ -382,7 +463,7 @@ function entryField(m, cell, existing) {
   if (m.kind === 'ratio') control = `<div class="ratio-inputs"><label>${esc(m.numeratorLabel || 'Total amount')}<input inputmode="decimal" type="number" min="0" max="10000000" step="${rate ? '1' : 'any'}" name="${m.id}__numerator" value="${cell?.numerator ?? ''}" placeholder="—"/></label><span class="ratio-slash">/</span><label>${esc(m.denominatorLabel || 'Number of observations')}<input inputmode="decimal" type="number" min="0" max="10000000" step="${rate ? '1' : 'any'}" name="${m.id}__denominator" value="${cell?.denominator ?? ''}" placeholder="—"/></label><output class="ratio-result" id="result-${m.id}">${D.format(D.numeric(m, cell), m.unit)}</output></div>`;
   else if (m.kind === 'sources') control = `<div class="source-rows" data-metric="${m.id}">${(cell?.sources?.length ? cell.sources : [{ name: '', count: '' }]).map(row => sourceRow(row)).join('')}</div><button type="button" class="text-button" data-action="add-source" data-value="${m.id}">${icon('plus')}Add recruitment channel</button>`;
   else control = `<div class="number-input"><input aria-label="${esc(m.name)}" inputmode="decimal" type="number" min="0" max="10000000" step="${m.unit === 'count' ? '1' : 'any'}" name="${m.id}__value" value="${cell?.value ?? ''}" placeholder="—"/><span>${m.unit === 'hours' ? 'hours' : m.unit === 'days' ? 'days' : 'total'}</span></div>`;
-  return `<div class="entry-field" data-kpi="${m.id}"><div class="field-heading"><label>${esc(m.name)}</label><span class="field-goal" id="field-goal-${m.id}">${m.goal.dynamic === 'billable' ? 'Max: ' : 'Goal: '}${D.goalLabel(m.goal.dynamic ? m.goal : g, m.unit)}</span></div>${m.description ? `<p class="field-description">${esc(m.description)}</p>` : ''}${control}${isTimeToHireMetric(m) || (m.roleId === 'scheduling' && m.cadence === 'weekly' && D.SCHEDULING_IDS.includes(m.id)) ? `<div class="retention-info" id="calculated-info-${m.id}"></div>` : ''}${isRetentionMetric(m) ? `<div class="retention-info" id="retention-info-${m.id}"></div>` : ''}${m.roleId === 'recruiting' && Object.values(D.hiringFieldIds(m.cadence)).includes(m.id) ? `<div class="retention-info" id="hiring-info-${m.id}"></div>` : ''}</div>`;
+  return `<div class="entry-field" data-kpi="${m.id}"><div class="field-heading"><label>${esc(m.name)}</label><span class="field-goal" id="field-goal-${m.id}">${m.goal.dynamic === 'billable' ? 'Max: ' : 'Goal: '}${D.goalLabel(m.goal.dynamic ? m.goal : g, m.unit)}</span></div>${m.description ? `<p class="field-description">${esc(m.description)}</p>` : ''}${control}${m.id === 'overtime' && m.roleId === 'scheduling' && m.cadence === 'weekly' ? overtimeCalculator(existing) : ''}${isTimeToHireMetric(m) || (m.roleId === 'marketing' && m.cadence === 'weekly' && D.MARKETING_IDS.includes(m.id)) || (m.roleId === 'scheduling' && m.cadence === 'weekly' && [...D.SCHEDULING_IDS, 'terminations'].includes(m.id)) ? `<div class="retention-info" id="calculated-info-${m.id}"></div>` : ''}${isRetentionMetric(m) ? `<div class="retention-info" id="retention-info-${m.id}"></div>` : ''}${m.roleId === 'recruiting' && Object.values(D.hiringFieldIds(m.cadence)).includes(m.id) ? `<div class="retention-info" id="hiring-info-${m.id}"></div>` : ''}</div>`;
 }
 function sourceRow(row) { return `<div class="source-row"><input type="text" maxlength="${D.MAX_SOURCE_NAME_LENGTH}" aria-label="Recruitment channel" placeholder="e.g. Indeed, Employee referral" data-source="name" value="${esc(row.name)}"/><input type="number" inputmode="numeric" min="0" max="10000000" step="1" aria-label="Hires from this channel" placeholder="Hires" data-source="count" value="${esc(row.count)}"/><button type="button" class="icon-button" data-action="remove-source" aria-label="Remove channel">${icon('close')}</button></div>`; }
 function markDirty() { state.dirty = true; const el = $('#draft-state'); if (el) { el.textContent = 'Unsaved changes'; el.classList.add('unsaved'); } }
@@ -402,7 +483,13 @@ function getEntryDraft() {
       if (n !== '') values[m.id] = { numerator: Number(n), denominator: Number(d) }; else delete values[m.id];
     } else { const value = get('value'); if (value !== '') values[m.id] = { value: Number(value) }; else delete values[m.id]; }
   }
-  return { roleId: state.entryRole, cadence: state.cadence, start: state.entryStart, values, notes: form.elements.notes?.value ?? '' };
+  const entry = { roleId: state.entryRole, cadence: state.cadence, start: state.entryStart, values, notes: form.elements.notes?.value ?? '' };
+  if (state.entryRole === 'scheduling' && state.cadence === 'weekly') {
+    const inputs = readOvertimeInputs();
+    if (inputs) entry.overtimeInputs = inputs;
+    else if (inputs === undefined && old?.overtimeInputs) entry.overtimeInputs = structuredClone(old.overtimeInputs);
+  }
+  return entry;
 }
 async function saveEntry(form) {
   if (state.busy) return;
@@ -417,7 +504,7 @@ async function saveEntry(form) {
       if ((current.entries[key]?.revision ?? null) !== (old?.revision ?? null)) throw Error('This demo report changed in another tab. Copy your draft, then refresh.');
       const goals = { ...(old?.goals ?? {}) };
       for (const m of current.config.metrics.filter(m => m.roleId === entry.roleId && m.cadence === entry.cadence)) if (!(m.id in goals)) goals[m.id] = structuredClone(m.goal);
-      saved = { ...entry, goals, updatedAt: new Date().toISOString(), revision: crypto.randomUUID(), retentionSources: entry.roleId === 'scheduling' ? D.schedulingSources(entry.values, schedulingCache.get('demo/' + entry.start)) : D.retentionSources(entry.values, retentionCache.get(recruitingMemoKey())) };
+      saved = { ...entry, goals, updatedAt: new Date().toISOString(), revision: crypto.randomUUID(), retentionSources: entry.roleId === 'marketing' ? D.marketingSources(entry.values, marketingCache.get(marketingMemoKey())) : entry.roleId === 'scheduling' ? { ...D.schedulingSources(entry.values, schedulingCache.get('demo/' + entry.start)), ...D.terminationSources(entry.values, terminationCache.get('demo/' + entry.start)), ...D.overtimeSources(entry.values, entry.overtimeInputs) } : D.retentionSources(entry.values, retentionCache.get(recruitingMemoKey())) };
       current.entries[key] = saved; demoWrite(current); state.data = current;
     } else saved = (await api('entry', 'PUT', { entry, revision: old?.revision ?? null, configRevision: state.data.configRevision })).entry;
     state.data.entries[key] = saved; state.dirty = false; entryView(); toast('Report saved. Your dashboard is up to date.');
@@ -427,9 +514,47 @@ function integrationPanel() {
   const configured = state.demo || state.data.integrations?.axisCareRetention;
   return `<section class="panel integration-panel">${icon('refresh')}<div><h3>AxisCare recruiting calculations</h3><p>${state.demo ? 'The demo calculates retention from fictional hire and termination records.' : configured ? 'The server connection is configured. Open a weekly Recruiting report for hires and referral sources, or a monthly report for hiring and retention defaults.' : 'Connect your agency using server-only Netlify variables: <code>AXISCARE_SITE_NUMBER</code> and <code>AXISCARE_API_TOKEN</code>, with Caregivers Read permission. Redeploy after setting them.'}</p><p>Includes weekly and monthly interview-to-start averages, hires and referral sources, plus monthly workforce retention and 30-, 60-, 90-, 180-day and one-year milestones. Inactive status is ignored. Weekly Scheduling defaults use Visits Read and Schedules Read permissions for scheduled hours and unique people counts. Saved reports stay unchanged until you review and save an update.</p></div><span class="badge ${configured ? 'green' : 'amber'}">${state.demo ? 'Sample records' : configured ? 'Configured' : 'Not connected'}</span></section>`;
 }
+function welcomeHomeSettingsForm(settings = state.data.config.welcomeHome) {
+  const choices = (name, rows, selected) => {
+    const options = new Map((rows || []).map(row => [row.id, row.name]));
+    for (const id of selected) if (!options.has(id)) options.set(id, 'ID ' + id);
+    return [...options].map(([id, label]) => `<label class="wh-check"><input type="checkbox" name="${name}" value="${id}" ${selected.includes(id) ? 'checked' : ''}/><span>${esc(label)} <small>#${id}</small></span></label>`).join('') || '<p class="muted">Load choices to select records from your account.</p>';
+  };
+  return `<form id="welcomehome-settings"><div class="wh-grid"><fieldset><legend>Agency communities</legend><p>Select only your agency’s locations. No selection keeps defaults unavailable.</p><div class="wh-choices">${choices('communityIds', welcomeHomeOptions?.communities, settings.communityIds)}</div></fieldset><fieldset><legend>Interaction activity types</legend><p>No selection counts all completed activities. Select types to narrow the interaction count.</p><div class="wh-choices">${choices('interactionTypeIds', welcomeHomeOptions?.activityTypes, settings.interactionTypeIds)}</div></fieldset><fieldset><legend>Assessment activity types</legend><p>No selection detects one exact “Assessment” type automatically. Completion date determines the reporting week.</p><div class="wh-choices">${choices('assessmentTypeIds', welcomeHomeOptions?.activityTypes, settings.assessmentTypeIds)}</div></fieldset></div><label for="welcomehome-sale-column">Verified retained Sale-date export column <span class="muted">Optional</span></label><input id="welcomehome-sale-column" name="saleDateColumn" type="text" maxlength="80" value="${esc(settings.saleDateColumn)}" placeholder="e.g. sale_entered_at"/><p class="wh-note">Use a date that records reaching Sale and remains available after later stage changes. Current stage, updated_at, status_changed_at and generic stage_changed_at cannot establish weekly sales. Leave blank to enter agreements manually.</p><div class="wh-actions"><button class="button primary" type="submit">Save WelcomeHome settings</button><button class="button outline" type="button" data-action="welcomehome-choices">${icon('refresh')}Load account choices</button></div><p id="welcomehome-error" class="form-error" role="alert"></p></form>`;
+}
+function welcomeHomeAdminPanel() {
+  const configured = state.demo || state.data.integrations?.welcomeHome;
+  return `<section class="panel wh-settings"><div class="panel-heading"><div><p class="eyebrow">MARKETING DATA</p><h2>WelcomeHome</h2></div><span class="badge ${configured ? 'green' : 'amber'}">${state.demo ? 'Sample records' : configured ? 'Token configured' : 'Not configured'}</span></div><p>${configured ? 'Choose your agency’s scope and activity definitions. Saved reports keep their values until you review and save them again.' : 'Add WELCOMEHOME_API_TOKEN in Netlify Functions scope and redeploy, then load your account choices. The token stays on the server.'}</p><div id="welcomehome-settings-body">${welcomeHomeSettingsForm()}</div></section>`;
+}
+function readWelcomeHomeForm() {
+  const form = $('#welcomehome-settings');
+  return { communityIds: $$('input[name="communityIds"]:checked', form).map(input => Number(input.value)), interactionTypeIds: $$('input[name="interactionTypeIds"]:checked', form).map(input => Number(input.value)), assessmentTypeIds: $$('input[name="assessmentTypeIds"]:checked', form).map(input => Number(input.value)), saleDateColumn: form.elements.saleDateColumn.value.trim() };
+}
+async function loadWelcomeHomeChoices(button) {
+  const data = state.data, demo = state.demo;
+  button.disabled = true;
+  try {
+    const options = state.demo ? { configured: true, communities: [{ id: 1, name: 'Sample community' }], activityTypes: [{ id: 1, name: 'Interaction' }, { id: 2, name: 'Assessment' }] } : await api('welcomehome/options');
+    if (state.tab !== 'admin' || state.data !== data || state.demo !== demo) return;
+    if (!options.configured) throw Error(options.message);
+    const draft = readWelcomeHomeForm(); welcomeHomeOptions = options;
+    $('#welcomehome-settings-body').innerHTML = welcomeHomeSettingsForm(draft);
+  } catch (error) { if (state.tab === 'admin') $('#welcomehome-error').textContent = error.message; }
+  finally { if (button.isConnected) button.disabled = false; }
+}
+async function saveWelcomeHome(form) {
+  if (state.busy) return;
+  state.busy = true; const button = $('button[type="submit"]', form); button.disabled = true;
+  try {
+    const settings = readWelcomeHomeForm(); D.validateWelcomeHomeSettings(settings);
+    const config = structuredClone(state.data.config); config.welcomeHome = settings;
+    await persistConfig(config); marketingCache.clear(); adminView(); toast('WelcomeHome settings saved. Refresh the weekly Marketer report to review defaults.');
+  } catch (error) { $('#welcomehome-error').textContent = error.message; }
+  finally { state.busy = false; if (button.isConnected) button.disabled = false; }
+}
 function adminView() {
   const { config, entries } = state.data;
-  $('#main').innerHTML = `<div class="page-heading"><div><p class="eyebrow">SET THE DIRECTION</p><h1>Goals that <span>grow with you.</span></h1><p class="subtitle">Shape your scorecard. Keep your whole team moving together.</p></div><button class="button primary" data-action="add-metric">${icon('plus')}Add a KPI</button></div><div class="admin-overview">${config.roles.map(r => { const ms = config.metrics.filter(m => m.roleId === r.id && m.active), ss = ms.map(m => D.summary(m, entries, state.range)), rated = ss.filter(s => ['on-track', 'behind'].includes(s.state)), met = rated.filter(s => s.state === 'on-track').length; return `<button class="panel admin-role" data-action="role-jump" data-value="${r.id}" style="--role:${r.color}"><div class="role-heading-icon">${icon(r.icon)}</div><h3>${esc(r.short)}</h3><strong>${met}<small> / ${rated.length}</small></strong><span>reported goals met</span><div class="admin-role-footer">${ms.length} active KPIs ${icon('arrow')}</div></button>`; }).join('')}</div><div class="admin-context"><span>${D.longDate(state.range.start)} — ${D.longDate(state.range.end)}</span><button class="text-button" data-action="all-dashboards">View all role dashboards ${icon('arrow')}</button></div><div class="panel admin-info">${icon('info')}<p><strong>Your goals can evolve. History stays intact.</strong> Goal changes apply when a reporting period is first saved. Existing reports retain their original goals. Archive a KPI to stop tracking it without losing its data. To change a KPI’s cadence or calculation, create a new KPI.</p></div>${integrationPanel()}<section class="panel admin-table"><div class="panel-heading"><div><p class="eyebrow">YOUR TEAM’S SCORECARD</p><h2>KPIs & targets</h2></div><button class="button outline" data-action="backup">${icon('download')}Backup JSON</button></div><div class="table-wrap"><table><thead><tr><th>KPI / Role</th><th>Cadence</th><th>Goal</th><th>Tracking</th><th><span class="sr-only">Edit KPI</span></th></tr></thead><tbody>${config.roles.map(r => config.metrics.filter(m => m.roleId === r.id).map(m => `<tr class="${m.active ? '' : 'archived'}"><td><strong>${esc(m.name)}</strong><small class="cell-meta"><span class="role-dot" style="--role:${r.color}"></span>${esc(r.name)}</small></td><td><span class="cadence">${m.cadence === 'weekly' ? 'Weekly' : 'Monthly'}</span>${m.rollup ? `<small class="cell-meta">${m.rollup === 'year' ? 'Annual' : 'Quarterly'} rollup</small>` : ''}</td><td>${D.goalLabel(m.goal, m.unit)}${m.unit !== 'percent' && m.unit !== 'count' ? `<small class="cell-meta">${esc(m.unit)}</small>` : ''}</td><td><button class="switch ${m.active ? 'on' : ''}" role="switch" aria-checked="${m.active}" aria-label="Track ${esc(m.name)}" data-action="toggle-metric" data-value="${m.id}"><span></span></button></td><td><button class="icon-button" data-action="edit-metric" data-value="${m.id}" aria-label="Edit ${esc(m.name)}">${icon('edit')}</button></td></tr>`).join('')).join('')}</tbody></table></div></section><p class="aside-note">Use this workspace for aggregate operational metrics. Shared access gives everyone the same ability to enter reports and edit settings.</p>`;
+  $('#main').innerHTML = `<div class="page-heading"><div><p class="eyebrow">SET THE DIRECTION</p><h1>Goals that <span>grow with you.</span></h1><p class="subtitle">Shape your scorecard. Keep your whole team moving together.</p></div><button class="button primary" data-action="add-metric">${icon('plus')}Add a KPI</button></div><div class="admin-overview">${config.roles.map(r => { const ms = config.metrics.filter(m => m.roleId === r.id && m.active), ss = ms.map(m => D.summary(m, entries, state.range)), rated = ss.filter(s => ['on-track', 'behind'].includes(s.state)), met = rated.filter(s => s.state === 'on-track').length; return `<button class="panel admin-role" data-action="role-jump" data-value="${r.id}" style="--role:${r.color}"><div class="role-heading-icon">${icon(r.icon)}</div><h3>${esc(r.short)}</h3><strong>${met}<small> / ${rated.length}</small></strong><span>reported goals met</span><div class="admin-role-footer">${ms.length} active KPIs ${icon('arrow')}</div></button>`; }).join('')}</div><div class="admin-context"><span>${D.longDate(state.range.start)} — ${D.longDate(state.range.end)}</span><button class="text-button" data-action="all-dashboards">View all role dashboards ${icon('arrow')}</button></div><div class="panel admin-info">${icon('info')}<p><strong>Your goals can evolve. History stays intact.</strong> Goal changes apply when a reporting period is first saved. Existing reports retain their original goals. Archive a KPI to stop tracking it without losing its data. To change a KPI’s cadence or calculation, create a new KPI.</p></div>${integrationPanel()}${welcomeHomeAdminPanel()}<section class="panel admin-table"><div class="panel-heading"><div><p class="eyebrow">YOUR TEAM’S SCORECARD</p><h2>KPIs & targets</h2></div><button class="button outline" data-action="backup">${icon('download')}Backup JSON</button></div><div class="table-wrap"><table><thead><tr><th>KPI / Role</th><th>Cadence</th><th>Goal</th><th>Tracking</th><th><span class="sr-only">Edit KPI</span></th></tr></thead><tbody>${config.roles.map(r => config.metrics.filter(m => m.roleId === r.id).map(m => `<tr class="${m.active ? '' : 'archived'}"><td><strong>${esc(m.name)}</strong><small class="cell-meta"><span class="role-dot" style="--role:${r.color}"></span>${esc(r.name)}</small></td><td><span class="cadence">${m.cadence === 'weekly' ? 'Weekly' : 'Monthly'}</span>${m.rollup ? `<small class="cell-meta">${m.rollup === 'year' ? 'Annual' : 'Quarterly'} rollup</small>` : ''}</td><td>${D.goalLabel(m.goal, m.unit)}${m.unit !== 'percent' && m.unit !== 'count' ? `<small class="cell-meta">${esc(m.unit)}</small>` : ''}</td><td><button class="switch ${m.active ? 'on' : ''}" role="switch" aria-checked="${m.active}" aria-label="Track ${esc(m.name)}" data-action="toggle-metric" data-value="${m.id}"><span></span></button></td><td><button class="icon-button" data-action="edit-metric" data-value="${m.id}" aria-label="Edit ${esc(m.name)}">${icon('edit')}</button></td></tr>`).join('')).join('')}</tbody></table></div></section><p class="aside-note">Use this workspace for aggregate operational metrics. Shared access gives everyone the same ability to enter reports and edit settings.</p>`;
 }
 const formatPresets = {
   count: { kind: 'number', unit: 'count', aggregation: 'sum' },
@@ -489,10 +614,10 @@ async function saveMetric(form) {
 }
 function download(filename, content, mime) { const a = document.createElement('a'), url = URL.createObjectURL(new Blob([content], { type: mime })); a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
 function csvExport() {
-  const rows = [['Role', 'KPI', 'Cadence', 'Period start', 'Period end', 'Actual', 'Unit', 'Goal minimum', 'Goal maximum', 'Maximum exclusive', 'Numerator', 'Denominator', 'Recruitment sources', 'Updated at', 'Calculated value source', 'Calculated at', 'Calculation method']];
+  const rows = [['Role', 'KPI', 'Cadence', 'Period start', 'Period end', 'Actual', 'Unit', 'Goal minimum', 'Goal maximum', 'Maximum exclusive', 'Numerator', 'Denominator', 'Recruitment sources', 'Updated at', 'Calculated value source', 'Calculated at', 'Calculation method', 'Payroll overtime hours (entered)', 'Billable overtime hours (entered)']];
   for (const m of state.data.config.metrics.filter(m => m.active && (state.role === 'all' || m.roleId === state.role))) {
     const s = D.summary(m, state.data.entries, state.range), role = state.data.config.roles.find(r => r.id === m.roleId);
-    for (const p of s.points) { const record = state.data.entries[D.entryKey(m.roleId, m.cadence, p.start)]; rows.push([role.name, m.name, m.cadence, p.start, p.end, p.value, m.unit, p.goal.min, p.goal.max, p.goal.strict ? 'yes' : 'no', p.cell?.numerator, p.cell?.denominator, p.cell?.sources?.map(r => `${r.name}: ${r.count}`).join('; '), record?.updatedAt, record?.retentionSources?.[m.id]?.source, record?.retentionSources?.[m.id]?.calculatedAt, record?.retentionSources?.[m.id]?.method]); }
+    for (const p of s.points) { const record = state.data.entries[D.entryKey(m.roleId, m.cadence, p.start)]; rows.push([role.name, m.name, m.cadence, p.start, p.end, p.value, m.unit, p.goal.min, p.goal.max, p.goal.strict ? 'yes' : 'no', p.cell?.numerator, p.cell?.denominator, p.cell?.sources?.map(r => `${r.name}: ${r.count}`).join('; '), record?.updatedAt, record?.retentionSources?.[m.id]?.source, record?.retentionSources?.[m.id]?.calculatedAt, record?.retentionSources?.[m.id]?.method, m.id === 'overtime' ? record?.overtimeInputs?.payrollHours : null, m.id === 'overtime' ? record?.overtimeInputs?.billableHours : null]); }
   }
   const csv = rows.map(row => row.map(v => { let s = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replaceAll('"', '""') + '"'; }).join(',')).join('\r\n');
   download(`amada-kpis-${state.range.start}-to-${state.range.end}.csv`, '\ufeff' + csv, 'text/csv;charset=utf-8'); toast('CSV exported with exact reporting periods and historical goals.');
@@ -510,10 +635,17 @@ document.addEventListener('click', async event => {
     if (action === 'entry-role') { if (!safeNavigate()) return; state.dirty = false; state.entryRole = value; entryView(); }
     if (action === 'cadence' || action === 'due') { if (!safeNavigate()) return; state.dirty = false; state.cadence = value; state.entryStart = D.latestDue(value); entryView(); }
     if (action === 'refresh-hiring-sources') await loadDashboardSources({ refresh: true });
+    if (action === 'welcomehome-choices') await loadWelcomeHomeChoices(button);
+    if (action === 'refresh-marketing') await loadMarketingDefaults({ refresh: true });
     if (action === 'refresh-scheduling') await loadSchedulingDefaults({ refresh: true });
+    if (action === 'refresh-terminations') await loadTerminationDefaults({ refresh: true });
+    if (action === 'use-overtime') {
+      const inputs = readOvertimeInputs(), target = $('#entry-form')?.elements?.namedItem('overtime__value');
+      if (inputs && target) { target.value = D.calculateUnbillableOvertime(inputs.payrollHours, inputs.billableHours); markDirty(); }
+    }
     if (action === 'use-calculated') {
       const m = state.data.config.metrics.find(m => m.active && m.id === value && m.roleId === state.entryRole && m.cadence === state.cadence);
-      const defaults = m?.roleId === 'scheduling' ? schedulingCache.get(`${state.demo ? 'demo' : 'live'}/${state.entryStart}`) : retentionCache.get(recruitingMemoKey());
+      const defaults = m?.id === 'terminations' ? terminationCache.get(`${state.demo ? 'demo' : 'live'}/${state.entryStart}`) : m?.roleId === 'scheduling' ? schedulingCache.get(`${state.demo ? 'demo' : 'live'}/${state.entryStart}`) : m?.roleId === 'marketing' ? marketingCache.get(marketingMemoKey()) : retentionCache.get(recruitingMemoKey());
       const calculation = m && isTimeToHireMetric(m) ? defaults?.timeToHire : defaults?.metrics?.[value];
       if (m && applyCalculatedField(m, calculation, defaults, true)) { updateDynamicGoals(); markDirty(); }
     }
@@ -537,7 +669,7 @@ document.addEventListener('click', async event => {
     if (action === 'add-source') { const container = $('.source-rows[data-metric="' + value + '"]'); if ($$('.source-row', container).length >= D.MAX_SOURCE_CHANNELS) throw Error(`Use at most ${D.MAX_SOURCE_CHANNELS} source channels.`); container.insertAdjacentHTML('beforeend', sourceRow({ name: '', count: '' })); retentionTouched.add(value); if (value === D.hiringFieldIds(state.cadence).sources) sourceEntryState.reportedEmpty = false; markDirty(); hiringHint(retentionCache.get(recruitingMemoKey())); }
     if (action === 'remove-source') { const id = button.closest('[data-kpi]')?.dataset.kpi; button.closest('.source-row').remove(); if (id) retentionTouched.add(id); if (id === D.hiringFieldIds(state.cadence).sources) sourceEntryState.reportedEmpty = false; markDirty(); hiringHint(retentionCache.get(recruitingMemoKey())); }
     if (action === 'reload') { if (!safeNavigate()) return; await load(); toast('Workspace refreshed.'); }
-    if (action === 'logout') { if (!safeNavigate()) return; await api('session', 'DELETE'); state.dirty = false; state.data = null; retentionCache.clear(); schedulingCache.clear(); hiringRangeCache.clear(); gate({}); }
+    if (action === 'logout') { if (!safeNavigate()) return; await api('session', 'DELETE'); state.dirty = false; state.data = null; retentionCache.clear(); schedulingCache.clear(); terminationCache.clear(); marketingCache.clear(); welcomeHomeOptions = null; hiringRangeCache.clear(); gate({}); }
     if (action === 'demo') { state.demo = true; history.replaceState(null, '', '/?demo=1'); await load(); }
     if (action === 'live') { if (!safeNavigate()) return; state.demo = false; state.dirty = false; history.replaceState(null, '', '/'); await load(); }
     if (action === 'csv') csvExport();
@@ -546,6 +678,7 @@ document.addEventListener('click', async event => {
 });
 document.addEventListener('submit', async event => {
   const form = event.target; event.preventDefault();
+  if (form.id === 'welcomehome-settings') return saveWelcomeHome(form);
   if (form.id === 'entry-form') return saveEntry(form);
   if (form.id === 'metric-form') return saveMetric(form);
   if (form.id === 'access-form') {
@@ -577,12 +710,13 @@ document.addEventListener('input', event => {
   const field = event.target.closest('[data-kpi]'), m = state.data.config.metrics.find(m => m.id === field?.dataset.kpi);
   if (m && isRetentionMetric(m)) { retentionTouched.add(m.id); retentionHint(m.id, retentionCache.get(recruitingMemoKey())); }
   if (m && Object.values(D.hiringFieldIds(state.cadence)).includes(m.id)) { retentionTouched.add(m.id); if (m.id === D.hiringFieldIds(state.cadence).sources) sourceEntryState.reportedEmpty = false; hiringHint(retentionCache.get(recruitingMemoKey())); }
-  if (m && (isTimeToHireMetric(m) || (m.roleId === 'scheduling' && D.SCHEDULING_IDS.includes(m.id)))) {
+  if (m && (isTimeToHireMetric(m) || (m.roleId === 'marketing' && D.MARKETING_IDS.includes(m.id)) || (m.roleId === 'scheduling' && [...D.SCHEDULING_IDS, 'terminations'].includes(m.id)))) {
     retentionTouched.add(m.id);
-    const defaults = m.roleId === 'scheduling' ? schedulingCache.get(`${state.demo ? 'demo' : 'live'}/${state.entryStart}`) : retentionCache.get(recruitingMemoKey());
+    const defaults = m.id === 'terminations' ? terminationCache.get(`${state.demo ? 'demo' : 'live'}/${state.entryStart}`) : m.roleId === 'scheduling' ? schedulingCache.get(`${state.demo ? 'demo' : 'live'}/${state.entryStart}`) : m.roleId === 'marketing' ? marketingCache.get(marketingMemoKey()) : retentionCache.get(recruitingMemoKey());
     calculatedFieldHint(m, isTimeToHireMetric(m) ? defaults?.timeToHire : defaults?.metrics?.[m.id], defaults);
     updateDynamicGoals();
   }
+  if (m?.id === 'overtime') updateOvertimePreview();
   if (m?.kind === 'ratio') { const form = $('#entry-form'); const n = form.elements.namedItem(m.id + '__numerator').value, d = form.elements.namedItem(m.id + '__denominator').value; $('#result-' + m.id).textContent = n === '' || d === '' ? '—' : D.format(D.numeric(m, { numerator: Number(n), denominator: Number(d) }), m.unit); }
 });
 document.addEventListener('keydown', event => {

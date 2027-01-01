@@ -1,4 +1,4 @@
-import { calculateRecruitingDefaults, calculateWeeklyHiringDefaults, calculateHiring, calculateTimeToHire, periodEnd, weekStart, monthEnd, monthStart, today, validCalendarDate, TIME_TO_HIRE_METHOD } from '../public/domain.js';
+import { calculateRecruitingDefaults, calculateWeeklyHiringDefaults, calculateHiring, calculateTimeToHire, calculateWeeklyTerminations, TERMINATION_METHOD, periodEnd, weekStart, monthEnd, monthStart, today, validCalendarDate, TIME_TO_HIRE_METHOD } from '../public/domain.js';
 export class AxisCareError extends Error {
   constructor(message, status = 502) { super(message); this.status = status; }
 }
@@ -7,6 +7,7 @@ export function axisCareConfigured(env) {
 }
 export const retentionCacheKey = (env, month) => `retention-defaults/with-dates-v4/${env.AXISCARE_SITE_NUMBER}/${env.AXISCARE_API_VERSION || '2026-02-06'}/${month}`;
 export const hiringCacheKey = (env, start, end, cadence = 'range') => `hiring-defaults/v3/${env.AXISCARE_SITE_NUMBER}/${env.AXISCARE_API_VERSION || '2026-02-06'}/${cadence}/${start}/${end}`;
+export const terminationCacheKey = (env, start) => `termination-defaults/v1/${env.AXISCARE_SITE_NUMBER}/${env.AXISCARE_API_VERSION || '2026-02-06'}/${start}`;
 const freshCache = (data, ttl) => Number.isFinite(Date.parse(data?.calculatedAt)) && Date.parse(data.calculatedAt) <= Date.now() && Date.now() - Date.parse(data.calculatedAt) < ttl;
 export async function fetchCaregivers(env, fetchImpl = fetch) {
   const origin = `https://${env.AXISCARE_SITE_NUMBER}.axiscare.com`;
@@ -37,6 +38,17 @@ export async function fetchCaregivers(env, fetchImpl = fetch) {
     try { next = following ? new URL(following, next) : null; } catch { throw new AxisCareError('AxisCare returned an invalid pagination URL. No partial defaults were applied.'); }
   }
   return caregivers;
+}
+export async function getTerminationDefaults({ store, env, start, refresh = false, fetchImpl = fetch }) {
+  if (!validCalendarDate(start) || weekStart(start) !== start || start < '2020-01-05' || periodEnd(start, 'weekly') >= today()) throw new AxisCareError('Choose a completed Sunday–Saturday reporting week for termination defaults.', 400);
+  if (!axisCareConfigured(env)) return { configured: false, message: 'Automatic terminations are not connected. Set AXISCARE_SITE_NUMBER and AXISCARE_API_TOKEN in Netlify, then redeploy. Manual entry remains available.' };
+  const key = terminationCacheKey(env, start), existing = await store.getWithMetadata(key, { type: 'json' });
+  const cached = existing?.data;
+  if (!refresh && cached?.payloadVersion === 1 && cached.method === TERMINATION_METHOD && freshCache(cached, 6 * 60 * 60 * 1000)) return { ...cached, cached: true };
+  const caregivers = await fetchCaregivers(env, fetchImpl);
+  const result = { ...calculateWeeklyTerminations(caregivers, start), configured: true, source: 'AxisCare', calculatedAt: new Date().toISOString() };
+  await store.setJSON(key, result); // Counts and review reasons only; never caregiver records.
+  return { ...result, cached: false };
 }
 export async function getRetentionDefaults({ store, env, month, refresh = false, fetchImpl = fetch }) {
   const start = typeof month === 'string' ? month + '-01' : '';

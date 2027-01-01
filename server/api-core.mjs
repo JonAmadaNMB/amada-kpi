@@ -1,7 +1,8 @@
 import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
-import { defaultConfig, upgradeConfig, validateConfig, validateEntry, entryKey, periodEnd, retentionSources, schedulingSources } from '../public/domain.js';
-import { AxisCareError, axisCareConfigured, getRetentionDefaults, retentionCacheKey, getHiringDefaults, hiringCacheKey } from './axiscare.mjs';
+import { defaultConfig, upgradeConfig, validateConfig, validateEntry, entryKey, periodEnd, retentionSources, schedulingSources, marketingSources, terminationSources, overtimeSources } from '../public/domain.js';
+import { AxisCareError, axisCareConfigured, getRetentionDefaults, retentionCacheKey, getHiringDefaults, hiringCacheKey, getTerminationDefaults, terminationCacheKey } from './axiscare.mjs';
 import { getSchedulingDefaults, schedulingCacheKey } from './axiscare-scheduling.mjs';
+import { WelcomeHomeError, welcomeHomeConfigured, getMarketingDefaults, getWelcomeHomeOptions, welcomeHomeCacheKey } from './welcomehome.mjs';
 const json = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...extra } });
 const safeEqual = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 const sign = (value, secret) => createHmac('sha256', secret).update(value).digest('base64url');
@@ -41,6 +42,11 @@ export function createHandler({ getStore, env = process.env, fetchImpl = fetch }
       const store = getStore({ name: env.KPI_STORE_NAME || 'amada-kpi-v1', consistency: 'strong' });
       const configRecord = await store.getWithMetadata('configuration', { type: 'json' });
       const config = upgradeConfig(configRecord?.data ?? defaultConfig());
+      if (route === '/api/welcomehome/options' && req.method === 'GET') return json(await getWelcomeHomeOptions({ env, fetchImpl }));
+      if (route === '/api/marketing' && ['GET', 'POST'].includes(req.method)) {
+        const start = req.method === 'POST' ? (await readBody(req)).start : url.searchParams.get('start');
+        return json(await getMarketingDefaults({ store, env, start, settings: config.welcomeHome, refresh: req.method === 'POST', fetchImpl }));
+      }
       if (route === '/api/retention' && ['GET', 'POST'].includes(req.method)) {
         const month = req.method === 'POST' ? (await readBody(req)).month : url.searchParams.get('month');
         return json(await getRetentionDefaults({ store, env, month, refresh: req.method === 'POST', fetchImpl }));
@@ -53,6 +59,10 @@ export function createHandler({ getStore, env = process.env, fetchImpl = fetch }
         const start = req.method === 'POST' ? (await readBody(req)).start : url.searchParams.get('start');
         return json(await getSchedulingDefaults({ store, env, start, refresh: req.method === 'POST', fetchImpl }));
       }
+      if (route === '/api/terminations' && ['GET', 'POST'].includes(req.method)) {
+        const start = req.method === 'POST' ? (await readBody(req)).start : url.searchParams.get('start');
+        return json(await getTerminationDefaults({ store, env, start, refresh: req.method === 'POST', fetchImpl }));
+      }
       if (route === '/api/state' && req.method === 'GET') {
         const keys = [];
         for await (const page of store.list({ prefix: 'entries/', paginate: true })) keys.push(...page.blobs.map(b => b.key));
@@ -62,7 +72,7 @@ export function createHandler({ getStore, env = process.env, fetchImpl = fetch }
           const records = await Promise.all(keys.slice(i, i + 12).map(async key => ({ key, record: await store.getWithMetadata(key, { type: 'json' }) })));
           for (const { key, record } of records) if (record) entries[key.slice('entries/'.length)] = { ...record.data, revision: record.etag };
         }
-        return json({ schemaVersion: 1, config, configRevision: configRecord?.etag ?? null, entries, integrations: { axisCareRetention: axisCareConfigured(env), axisCareScheduling: axisCareConfigured(env) } });
+        return json({ schemaVersion: 1, config, configRevision: configRecord?.etag ?? null, entries, integrations: { axisCareRetention: axisCareConfigured(env), axisCareScheduling: axisCareConfigured(env), welcomeHome: welcomeHomeConfigured(env) } });
       }
       if (route === '/api/config' && req.method === 'PUT') {
         const body = await readBody(req);
@@ -90,15 +100,23 @@ export function createHandler({ getStore, env = process.env, fetchImpl = fetch }
         if (body.entry.roleId === 'scheduling' && body.entry.cadence === 'weekly' && axisCareConfigured(env)) {
           const cachedDefaults = await store.getWithMetadata(schedulingCacheKey(env, body.entry.start), { type: 'json' });
           sources = schedulingSources(body.entry.values, cachedDefaults?.data);
+          const cachedTerminations = await store.getWithMetadata(terminationCacheKey(env, body.entry.start), { type: 'json' });
+          sources = { ...sources, ...terminationSources(body.entry.values, cachedTerminations?.data) };
+        }
+        if (body.entry.roleId === 'scheduling' && body.entry.cadence === 'weekly') sources = { ...sources, ...overtimeSources(body.entry.values, body.entry.overtimeInputs) };
+        if (body.entry.roleId === 'marketing' && body.entry.cadence === 'weekly' && welcomeHomeConfigured(env)) {
+          const cachedDefaults = await store.getWithMetadata(welcomeHomeCacheKey(env, body.entry.start, config.welcomeHome), { type: 'json' });
+          sources = marketingSources(body.entry.values, cachedDefaults?.data);
         }
         const entry = { roleId: body.entry.roleId, cadence: body.entry.cadence, start: body.entry.start, values: body.entry.values, notes: body.entry.notes, goals, updatedAt: new Date().toISOString(), retentionSources: sources };
+        if (body.entry.overtimeInputs != null) entry.overtimeInputs = { payrollHours: body.entry.overtimeInputs.payrollHours, billableHours: body.entry.overtimeInputs.billableHours };
         const result = await store.setJSON(key, entry, existing ? { onlyIfMatch: existing.etag } : { onlyIfNew: true });
         if (!result.modified) return json({ error: 'Someone saved this report first. Copy your draft, reload, and reconcile the changes.' }, 409);
         return json({ entry: { ...entry, revision: result.etag } });
       }
       return json({ error: 'Endpoint not found.' }, 404);
     } catch (error) {
-      if (error instanceof AxisCareError) return json({ error: error.message }, error.status);
+      if (error instanceof AxisCareError || error instanceof WelcomeHomeError) return json({ error: error.message }, error.status);
       if (error instanceof SyntaxError || /Invalid|must|cannot|need|check|use |Use |Enter |Archive|archive|Source|Keep |For a |Percentage|Send |too large|KPI|Goal|Description|Ratio|Quarterly|Percentages|Weeks|Source-of-hire/.test(error.message)) return json({ error: error.message }, 400);
       console.error('KPI API failed', error);
       return json({ error: 'The shared database is temporarily unavailable. Your draft is still on screen. Please try again.' }, 500);

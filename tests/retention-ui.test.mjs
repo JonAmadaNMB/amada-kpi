@@ -8,12 +8,14 @@ import vm from 'node:vm';
 import * as D from '../public/domain.js';
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const defaults = (month, numerator = 3, denominator = 5) => ({ configured: true, source: 'AxisCare', month, method: 'formal-termination-v1', calculatedAt: new Date().toISOString(), issues: {}, metrics: Object.fromEntries(D.RETENTION_IDS.map(id => [id, { numerator, denominator, rate: numerator / denominator * 100, blocked: false }])) });
-async function fixture(fetchImpl) {
+async function fixture(fetchImpl, { terminations = false } = {}) {
   const nodes = new Map(), fields = new Map(), listeners = new Map();
   const input = initial => { let value = String(initial); return { get value() { return value; }, set value(next) { value = String(next); } }; };
   for (const id of D.RETENTION_IDS) for (const suffix of ['numerator', 'denominator']) fields.set(id + '__' + suffix, input(''));
   for (const id of ['time-to-hire', 'time-to-hire-weekly']) for (const suffix of ['numerator', 'denominator']) fields.set(id + '__' + suffix, input(''));
-  for (const id of D.SCHEDULING_IDS) fields.set(id + '__value', input(''));
+  for (const id of [...D.SCHEDULING_IDS, 'terminations', 'overtime']) fields.set(id + '__value', input(''));
+  for (const id of D.MARKETING_IDS) fields.set(id + '__value', input(''));
+  fields.set('overtime__payrollHours', input('')); fields.set('overtime__billableHours', input(''));
   fields.set('hired__value', input('')); fields.set('hired-weekly__value', input('')); fields.set('engagement__value', input('')); fields.set('notes', input(''));
   const node = selector => { if (!nodes.has(selector)) nodes.set(selector, { innerHTML: '', value: '', textContent: '', isConnected: true, classList: { add() {}, remove() {} }, focus() {} }); return nodes.get(selector); };
   let sourceRows = [];
@@ -25,13 +27,22 @@ async function fixture(fetchImpl) {
     const rows = [...html.matchAll(/<div class="source-row">([\s\S]*?)<\/div>/g)].map(match => ({ name: decode(match[1].match(/data-source="name" value="([^"]*)"/)[1]), count: match[1].match(/data-source="count" value="([^"]*)"/)[1] })); setSourceRows(rows);
   } });
   node('#entry-form').elements = { namedItem: key => fields.get(key) ?? null, notes: fields.get('notes') };
-  const document = { querySelector: node, querySelectorAll: selector => /^\.source-rows\[data-metric="sources(?:-weekly)?"\] \.source-row$/.test(selector) ? sourceRows : [], addEventListener: (type, fn) => listeners.set(type, fn), body: node('body'), activeElement: node('active') };
+  const whSelections = { communityIds: [], interactionTypeIds: [], assessmentTypeIds: [] };
+  node('#welcomehome-settings').elements = { saleDateColumn: input('') };
+  node('#welcomehome-settings').querySelector = node;
+  const document = { querySelector: node, querySelectorAll: selector => {
+    if (/^\.source-rows\[data-metric="sources(?:-weekly)?"\] \.source-row$/.test(selector)) return sourceRows;
+    const key = selector.match(/^input\[name="(communityIds|interactionTypeIds|assessmentTypeIds)"\]:checked$/)?.[1];
+    return key ? whSelections[key].map(value => ({ value: String(value) })) : [];
+  }, addEventListener: (type, fn) => listeners.set(type, fn), body: node('body'), activeElement: node('active') };
+  node('#welcomehome-settings').querySelectorAll = document.querySelectorAll;
   const context = vm.createContext({ D, BRAND_LOGO: '/amada-logo-placeholder.svg', document, localStorage: { getItem: () => null, setItem() {} }, URLSearchParams, location: { search: '?demo=1' }, crypto: webcrypto, structuredClone, console, fetch: fetchImpl, setTimeout: () => 0, clearTimeout() {}, window: { addEventListener() {} } });
   const app = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*;\n/gm, '');
-  vm.runInContext(app + '\nglobalThis.ui = { state, entryView, loadRetentionDefaults, getEntryDraft, currentSourceRows, dashboard, loadDashboardSources, sourcesChart, loadSchedulingDefaults, updateDynamicGoals, entryWeeklyAverages };', context);
+  vm.runInContext(app + '\nglobalThis.ui = { state, entryView, loadRetentionDefaults, getEntryDraft, currentSourceRows, dashboard, loadDashboardSources, sourcesChart, loadSchedulingDefaults, loadMarketingDefaults, welcomeHomeSettingsForm, loadWelcomeHomeChoices, saveWelcomeHome, updateDynamicGoals, entryWeeklyAverages, loadTerminationDefaults, updateOvertimePreview, saveEntry };', context);
   const ui = context.ui;
   Object.assign(ui.state, { demo: false, tab: 'entry', entryRole: 'recruiting', cadence: 'monthly', entryStart: '2024-04-01', dirty: false });
-  return { ui, node, fields, listeners, setSourceRows };
+  if (!terminations) ui.state.data.config.metrics.find(m => m.id === 'terminations').active = false;
+  return { ui, node, fields, listeners, setSourceRows, whSelections };
 }
 test('monthly report prefill updates blank fields and preserves saved or partially entered counts', async () => {
   const f = await fixture(async () => new Response(JSON.stringify(defaults('2024-04'))));
@@ -193,6 +204,72 @@ test('saved-report fallback uses one cadence and never adds overlapping weekly a
   assert.match(html, /<strong>3<\/strong>/); assert.match(html, /Saved weekly reports/);
 });
 const scheduleDefaults = (start = '2024-04-07') => ({ ...D.calculateSchedulingDefaults([{ id: 's=1:d=2024-04-08', clientId: 10, caregiverId: 20, scheduledStartDate: '2024-04-08T09:00:00-04:00', scheduledEndDate: '2024-04-08T17:00:00-04:00', type: 'Hourly', removed: false }], [{ scheduleId: 1, type: 'Hourly', doNotBill: false, doNotPay: false }], start), configured: true, source: 'AxisCare', calculatedAt: new Date().toISOString() });
+const marketingDefaults = (start = '2024-04-07') => ({ ...D.demoMarketingDefaults(start, { communityIds: [1], interactionTypeIds: [], assessmentTypeIds: [2], saleDateColumn: '' }), configured: true, source: 'WelcomeHome', calculatedAt: new Date().toISOString() });
+test('marketing prefills completed counts, preserves zero and manual values, and leaves undated Sale totals alone', async () => {
+  const result = marketingDefaults(), f = await fixture(async () => new Response(JSON.stringify(result)));
+  Object.assign(f.ui.state, { entryRole: 'marketing', cadence: 'weekly', entryStart: '2024-04-07' });
+  f.fields.get('marketing-interactions__value').value = '0'; f.fields.get('marketing-agreements__value').value = '7';
+  f.ui.entryView(); await settle();
+  assert.equal(f.fields.get('marketing-interactions__value').value, '0'); assert.equal(f.fields.get('marketing-new-leads__value').value, '6');
+  assert.equal(f.fields.get('marketing-assessments__value').value, '4'); assert.equal(f.fields.get('marketing-agreements__value').value, '7');
+  assert.match(f.node('#calculated-info-marketing-interactions').innerHTML, /WelcomeHome: 54 records/);
+  assert.match(f.node('#calculated-info-marketing-agreements').innerHTML, /no documented Sale-entry date/);
+  assert.match(f.node('#marketing-status').innerHTML, /WelcomeHome calculated/);
+  const button = { dataset: { action: 'use-calculated', value: 'marketing-interactions' }, disabled: false };
+  await f.listeners.get('click')({ target: { closest: () => button } }); assert.equal(f.fields.get('marketing-interactions__value').value, '54');
+});
+test('in-flight marketing results preserve edits and deliberately cleared fields', async () => {
+  let resolve; const f = await fixture(() => new Promise(done => { resolve = done; }));
+  Object.assign(f.ui.state, { entryRole: 'marketing', cadence: 'weekly', entryStart: '2024-04-07' }); f.ui.entryView();
+  const field = { dataset: { kpi: 'marketing-assessments' } }, target = { closest: selector => selector === '#entry-form' ? f.node('#entry-form') : field };
+  f.listeners.get('input')({ target });
+  resolve(new Response(JSON.stringify(marketingDefaults()))); await settle();
+  assert.equal(f.fields.get('marketing-assessments__value').value, ''); assert.equal(f.fields.get('marketing-new-leads__value').value, '6');
+});
+test('late marketing results cannot fill another week, changed community settings, or fields during a save', async () => {
+  for (const action of ['week', 'scope', 'save']) {
+    let resolve; const f = await fixture(() => new Promise(done => { resolve = done; }));
+    Object.assign(f.ui.state, { entryRole: 'marketing', cadence: 'weekly', entryStart: '2024-04-07' }); f.ui.entryView();
+    if (action === 'week') f.ui.state.entryStart = '2024-04-14';
+    if (action === 'scope') f.ui.state.data.config.welcomeHome.communityIds = [999];
+    if (action === 'save') f.ui.state.busy = true;
+    resolve(new Response(JSON.stringify(marketingDefaults()))); await settle();
+    assert.equal(f.fields.get('marketing-new-leads__value').value, '');
+    if (action === 'save') assert.equal(f.ui.state.busy, true);
+  }
+});
+test('marketing failures preserve the draft and administration clearly separates Sale dates from generic timestamps', async () => {
+  const f = await fixture(async () => { throw Error('WelcomeHome unavailable'); });
+  Object.assign(f.ui.state, { entryRole: 'marketing', cadence: 'weekly', entryStart: '2024-04-07' });
+  f.fields.get('marketing-new-leads__value').value = '12'; f.ui.entryView(); await settle();
+  assert.equal(f.fields.get('marketing-new-leads__value').value, '12'); assert.equal(f.ui.state.dirty, false);
+  assert.match(f.node('#marketing-status').textContent, /manual entry remains available/);
+  const html = f.ui.welcomeHomeSettingsForm({ communityIds: [1], interactionTypeIds: [], assessmentTypeIds: [], saleDateColumn: 'sale_date' });
+  assert.match(html, /Agency communities/); assert.match(html, /type="checkbox" name="communityIds" value="1" checked/);
+  assert.match(html, /generic stage_changed_at cannot establish weekly sales/);
+});
+test('WelcomeHome choices escape labels and preserve the current scope and Sale-date draft', async () => {
+  const f = await fixture(async () => new Response(JSON.stringify({ configured: true, communities: [{ id: 1, name: '<script>bad</script>' }], activityTypes: [{ id: 2, name: 'Assessment' }] })));
+  f.ui.state.tab = 'admin'; f.whSelections.communityIds = [1];
+  f.node('#welcomehome-settings').elements.saleDateColumn.value = 'sale_date';
+  const button = { disabled: false, isConnected: true }; await f.ui.loadWelcomeHomeChoices(button);
+  const html = f.node('#welcomehome-settings-body').innerHTML;
+  assert.match(html, /&lt;script&gt;bad&lt;\/script&gt;/); assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /name="communityIds" value="1" checked/); assert.match(html, /value="sale_date"/); assert.equal(button.disabled, false);
+});
+test('WelcomeHome settings save only IDs and a verified date mapping; generic timestamps fail before a write', async () => {
+  let writes = 0;
+  const f = await fixture(async (url, options) => {
+    assert.equal(url, '/api/config'); assert.equal(options.method, 'PUT'); writes++;
+    const body = JSON.parse(options.body); assert.deepEqual(body.config.welcomeHome, { communityIds: [1], interactionTypeIds: [3], assessmentTypeIds: [2], saleDateColumn: 'sale_date' });
+    return new Response(JSON.stringify({ config: body.config, revision: 'new-revision' }));
+  });
+  f.ui.state.tab = 'admin'; Object.assign(f.whSelections, { communityIds: [1], interactionTypeIds: [3], assessmentTypeIds: [2] });
+  const form = f.node('#welcomehome-settings'); form.elements.saleDateColumn.value = 'updated_at'; await f.ui.saveWelcomeHome(form);
+  assert.equal(writes, 0); assert.match(f.node('#welcomehome-error').textContent, /retained Sale milestone/);
+  form.elements.saleDateColumn.value = 'sale_date'; await f.ui.saveWelcomeHome(form);
+  assert.equal(writes, 1); assert.equal(f.ui.state.data.configRevision, 'new-revision'); assert.equal(f.ui.state.busy, false);
+});
 test('time-to-hire defaults prefill numerator and denominator without replacing partial manual input', async () => {
   const calculated = D.calculateTimeToHire([{ id: 1, hireDate: '2024-04-07', interviewDate: '2024-04-01', startDate: '2024-04-10', classCodes: [] }, { id: 2, hireDate: '2024-04-08', startDate: null, classCodes: [] }, { id: 3, hireDate: '2024-04-09', interviewDate: '2024-04-01', startDate: '2024-04-20', classCodes: ['DNR'] }], { start: '2024-04-01', end: '2024-04-30' });
   const f = await fixture(async () => new Response(JSON.stringify({ ...withHiring('2024-04'), timeToHire: calculated })));
@@ -323,4 +400,73 @@ test('the readout comparison displays distinct visit/hour bases without changing
   assert.match(html, /Compare with the AxisCare readout/); assert.match(html, /Visits starting this week/);
   assert.match(html, /12 hrs/); assert.match(html, /10.75 hrs/);
   assert.equal(f.fields.get('billable__value').value, '9.25'); assert.equal(f.fields.get('payroll__value').value, '10.5');
+});
+
+const terminationDefaults = (start, value = 2, blocked = false) => ({ configured: true, source: 'AxisCare', ...D.calculateWeeklyTerminations([], start), calculatedAt: new Date().toISOString(), metrics: { terminations: { value, blocked, reasons: blocked ? ['Formal date needs review.'] : [], method: D.TERMINATION_METHOD } } });
+const schedulerState = f => Object.assign(f.ui.state, { entryRole: 'scheduling', cadence: 'weekly', entryStart: '2024-04-07' });
+test('weekly formal terminations prefill zero, preserve manual values, and remain independent of schedule failures', async () => {
+  const f = await fixture(async url => { if (url.includes('/terminations')) return new Response(JSON.stringify(terminationDefaults('2024-04-07', 0))); throw Error('Schedule data unavailable'); }, { terminations: true });
+  schedulerState(f); f.ui.entryView(); await settle();
+  assert.equal(f.fields.get('terminations__value').value, '0'); assert.equal(f.ui.state.dirty, true);
+  assert.match(f.node('#scheduling-status').textContent, /Schedule data unavailable/);
+  f.fields.get('terminations__value').value = '3'; f.ui.state.dirty = false; await f.ui.loadTerminationDefaults({ refresh: true });
+  assert.equal(f.fields.get('terminations__value').value, '3'); assert.equal(f.ui.state.dirty, false);
+  assert.match(f.node('#calculated-info-terminations').innerHTML, /Use calculated value/);
+  await f.listeners.get('click')({ target: { closest: () => ({ dataset: { action: 'use-calculated', value: 'terminations' } }) } });
+  assert.equal(f.fields.get('terminations__value').value, '0');
+});
+test('late termination responses preserve touched blanks and cannot cross weeks or override a newer refresh', async () => {
+  const pending = [];
+  const f = await fixture(url => url.includes('/terminations') ? new Promise(resolve => pending.push(resolve)) : Promise.resolve(new Response(JSON.stringify({ configured: false, message: 'No schedule' }))), { terminations: true });
+  schedulerState(f); f.ui.entryView();
+  f.listeners.get('input')({ target: { closest: selector => selector === '#entry-form' ? f.node('#entry-form') : { dataset: { kpi: 'terminations' } } } });
+  pending.shift()(new Response(JSON.stringify(terminationDefaults('2024-04-07')))); await settle();
+  assert.equal(f.fields.get('terminations__value').value, '');
+  f.ui.state.entryStart = '2024-04-14'; f.ui.entryView();
+  const older = f.ui.loadTerminationDefaults({ refresh: true }), newer = f.ui.loadTerminationDefaults({ refresh: true });
+  pending[2](new Response(JSON.stringify(terminationDefaults('2024-04-14', 4)))); await newer;
+  pending[1](new Response(JSON.stringify(terminationDefaults('2024-04-14', 8)))); await older;
+  pending[0](new Response(JSON.stringify(terminationDefaults('2024-04-14', 9)))); await settle();
+  assert.equal(f.fields.get('terminations__value').value, '4');
+  const oldPeriod = f.ui.loadTerminationDefaults({ refresh: true });
+  f.fields.get('terminations__value').value = ''; f.ui.state.entryStart = '2024-04-21'; f.ui.entryView();
+  pending[3](new Response(JSON.stringify(terminationDefaults('2024-04-14', 7)))); await oldPeriod;
+  assert.equal(f.fields.get('terminations__value').value, '');
+  pending[4](new Response(JSON.stringify(terminationDefaults('2024-04-21', 1)))); await settle();
+  assert.equal(f.fields.get('terminations__value').value, '1');
+});
+test('blocked termination data, provider errors and an in-flight save do not change entered values or release the save lock', async () => {
+  let result = terminationDefaults('2024-04-07', 7, true), failure = false, resolveFetch;
+  const f = await fixture(async () => { if (failure) throw Error('Caregivers unavailable'); if (resolveFetch === null) return new Promise(resolve => { resolveFetch = resolve; }); return new Response(JSON.stringify(result)); }, { terminations: true });
+  schedulerState(f); f.fields.get('terminations__value').value = '5'; await f.ui.loadTerminationDefaults();
+  assert.equal(f.fields.get('terminations__value').value, '5'); assert.match(f.node('#termination-status').textContent, /Formal date needs review/);
+  failure = true; await f.ui.loadTerminationDefaults({ refresh: true }); assert.equal(f.fields.get('terminations__value').value, '5'); assert.equal(f.ui.state.dirty, false);
+  failure = false; resolveFetch = null;
+  const pending = f.ui.loadTerminationDefaults({ refresh: true }); f.ui.state.busy = true; f.fields.get('terminations__value').value = '';
+  resolveFetch(new Response(JSON.stringify(terminationDefaults('2024-04-07', 6)))); await pending;
+  assert.equal(f.fields.get('terminations__value').value, ''); assert.equal(f.ui.state.busy, true);
+});
+test('overtime preview requires both verified totals, applies only by choice, persists inputs and preserves a manual override', async () => {
+  const f = await fixture(async () => new Response(JSON.stringify({ configured: false, message: 'No schedule' })));
+  schedulerState(f); f.ui.entryView();
+  assert.match(f.node('#main').innerHTML, /Automatic overtime totals are unavailable/);
+  f.fields.get('overtime__value').value = '12'; f.fields.get('overtime__payrollHours').value = '35.5'; f.ui.updateOvertimePreview();
+  assert.equal(f.node('#use-overtime').disabled, true); assert.throws(() => f.ui.getEntryDraft(), /both overtime totals/);
+  f.fields.get('overtime__billableHours').value = '8'; f.ui.updateOvertimePreview();
+  assert.match(f.node('#overtime-preview').textContent, /27.5 hours/); assert.equal(f.fields.get('overtime__value').value, '12');
+  await f.listeners.get('click')({ target: { closest: () => ({ dataset: { action: 'use-overtime' } }) } });
+  assert.equal(f.fields.get('overtime__value').value, '27.5');
+  const draft = f.ui.getEntryDraft(); assert.equal(draft.overtimeInputs.payrollHours, 35.5); assert.equal(draft.overtimeInputs.billableHours, 8);
+  f.fields.get('overtime__value').value = '29'; assert.equal(f.ui.getEntryDraft().values.overtime.value, 29);
+  f.fields.get('overtime__payrollHours').value = '0'; f.fields.get('overtime__billableHours').value = '4'; f.ui.updateOvertimePreview(); assert.match(f.node('#overtime-preview').textContent, /^0 hours/);
+  f.fields.get('overtime__payrollHours').value = ''; f.fields.get('overtime__billableHours').value = ''; assert.equal(f.ui.getEntryDraft().overtimeInputs, undefined); assert.equal(f.ui.getEntryDraft().values.overtime.value, 29);
+});
+test('saved overtime components render on reload and survive an archived KPI without hidden controls', async () => {
+  const f = await fixture(async () => new Response(JSON.stringify({ configured: false, message: 'No schedule' })));
+  schedulerState(f); const key = D.entryKey('scheduling', 'weekly', '2024-04-07');
+  f.ui.state.data.entries[key] = { values: { overtime: { value: 6 } }, overtimeInputs: { payrollHours: 10, billableHours: 4 }, notes: '' };
+  f.ui.entryView(); assert.match(f.node('#main').innerHTML, /name="overtime__payrollHours"[^>]*value="10"/);
+  f.ui.state.data.config.metrics.find(m => m.id === 'overtime').active = false;
+  f.fields.delete('overtime__payrollHours'); f.fields.delete('overtime__billableHours');
+  assert.equal(f.ui.getEntryDraft().overtimeInputs.payrollHours, 10); assert.equal(f.ui.getEntryDraft().values.overtime.value, 6);
 });
