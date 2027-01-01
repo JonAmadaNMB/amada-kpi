@@ -1,6 +1,6 @@
 # Amada Care Performance
 
-A dark, responsive KPI workspace for Amada Senior Care, North Myrtle Beach. Includes a dashboard, KPI entry by role, administration, animated SVG charts, period details, CSV exports, and JSON backups. Version 1.1 adds calculated monthly workforce retention and milestone retention defaults from AxisCare. Version 1.1.1 allows any nonblank shared access code and reports exactly which setup setting needs attention. Version 1.2.0 adds editable Source of Hire and hire-count defaults from AxisCare referral fields for the selected reporting month. Version 1.3.0 adds weekly hiring and referral-source defaults, plus dashboard source counts from AxisCare for the exact selected dates. All source code is included.
+A dark, responsive KPI workspace for Amada Senior Care, North Myrtle Beach. Includes a dashboard, KPI entry by role, administration, animated SVG charts, period details, CSV exports, and JSON backups. Version 1.1 adds calculated monthly workforce retention and milestone retention defaults from AxisCare. Version 1.1.1 allows any nonblank shared access code and reports exactly which setup setting needs attention. Version 1.2.0 adds editable Source of Hire and hire-count defaults from AxisCare referral fields for the selected reporting month. Version 1.3.0 adds weekly hiring and referral-source defaults, plus dashboard source counts from AxisCare for the exact selected dates. Version 1.4.0 adds interview-to-start time-to-hire defaults, averages of reported weekly values, weekly scheduling defaults, and active caregivers with a census-linked goal. All source code is included.
 
 **Status:** Implemented and checked with automated tests. Not deployed or connected to your live AxisCare account. Live AxisCare access, Netlify storage and visual mobile/desktop browser checks still need to be verified after deployment. This environment blocked local HTTP hosting and browser access to local files, so no visual-browser verification is claimed.
 
@@ -85,17 +85,17 @@ A setup error identifies the exact variable that is missing, blank, or too short
 
 This integration is implemented, but agency credentials have not been supplied or tested live.
 
-1. Create an AxisCare API token with **Caregivers Read** permission. If API-token administration is unavailable in your account, ask AxisCare to enable API access.
+1. Use an AxisCare API token with **Caregivers Read** for recruiting and **Visits Read** plus **Schedules Read** for scheduler defaults. If API-token administration is unavailable in your account, ask AxisCare to enable API access.
 2. In **Netlify → project environment variables**, add the following server-only values, with Functions scope (or all scopes):
 
    | Variable | Value |
    | --- | --- |
    | `AXISCARE_SITE_NUMBER` | The numeric site number from your AxisCare address, e.g. `12345` from `https://12345.axiscare.com` |
    | `AXISCARE_API_TOKEN` | Your agency's read-only API token |
-   | `AXISCARE_API_VERSION` | Optional; defaults to `2026-02-06` |
+   | `AXISCARE_API_VERSION` | Optional caregiver API version; defaults to `2026-02-06`. Visits and Schedules use their separately documented `2023-10-01` version. |
 
 3. Redeploy the complete project. No credentials go into the frontend, source repository, or chat.
-4. Open **Enter KPIs → Recruiting → Weekly** and select a completed Sunday–Saturday week for hire totals and source counts. Choose **Monthly** for monthly hiring and retention defaults. The app fetches caregiver records server-side and fills only blank, untouched fields.
+4. Open **Enter KPIs → Recruiting → Weekly** and select a completed Sunday–Saturday week for hire totals, source counts, and time to hire. Choose **Monthly** for monthly hiring and retention defaults. Open **Scheduling → Weekly** for hours, active clients, and active caregivers. The app fetches caregiver records server-side and fills only blank, untouched fields.
 5. Review hire totals, referral sources, and monthly retention numerator/denominator percentages. Save the report to update the saved KPI cards. Enter counts directly for a manual adjustment, or choose **Use calculated value** to reapply a default.
 6. Compare one week and one month's calculation with a known AxisCare roster before regular use. Verify that the API's unfiltered caregiver list includes terminated records and that hire/termination dates are maintained. Current active status is never used to exclude caregivers.
 
@@ -103,9 +103,9 @@ Opening a report does **not** overwrite saved values. Values you start typing wh
 
 The calculation includes **monthly workforce retention** and the existing **30-, 60-, 90-, 180-day, and one-year** milestone rates. The new monthly workforce KPI starts without a goal; set one in Administration if desired. Existing configurations automatically gain it while preserving their goals and report history.
 
-Monthly and weekly calculations, and completed dashboard date ranges, are cached for up to six hours per period. Dashboard ranges ending today use a 15-minute cache. Refresh bypasses the cache. Only aggregate counts, referral-source labels, calculation timestamps, and data-quality counts are stored. Individual hired-caregiver names, IDs, contact details, and employment-date rows are not persisted or sent to the browser. A referral-source label may itself contain the name of a referring person, as recorded in AxisCare. Saved reports and CSV exports record whether their retention, hire, and referral-source counts match the latest available AxisCare calculation or were entered manually.
+Monthly and weekly calculations, and completed dashboard date ranges, are cached for up to six hours per period. Dashboard ranges ending today use a 15-minute cache. Refresh bypasses the cache. Only aggregate counts, referral-source labels, calculation timestamps, and data-quality counts are stored. Individual hired-caregiver names, IDs, contact details, and employment-date rows are not persisted or sent to the browser. A referral-source label may itself contain the name of a referring person, as recorded in AxisCare. Saved reports and CSV exports record whether their retention, hire, time-to-hire, source counts, and scheduling values match the latest available AxisCare calculation or were entered manually.
 
-If the API is unavailable, incomplete, or has a pagination error, no partial defaults are applied. Missing/invalid hire dates block automatic defaults because the eligible denominator cannot be known. Missing termination dates on records labeled `Terminated`, invalid termination dates, and termination dates preceding hire dates block affected calculations. Correct the source records or enter verified counts manually. Inactive status by itself does not reduce retention.
+If the caregiver API is unavailable, incomplete, or has a pagination error, no partial recruiting defaults are applied. Scheduling also requires a complete dated-visit response. If only schedule metadata fails, complete people counts can still be filled while hour defaults remain withheld. Missing/invalid hire dates block automatic defaults because the eligible denominator cannot be known. Missing termination dates on records labeled `Terminated`, invalid termination dates, and termination dates preceding hire dates block affected calculations. Correct the source records or enter verified counts manually. Inactive status by itself does not reduce retention.
 
 ### Hiring and referral sources for each reporting period
 
@@ -134,9 +134,55 @@ The **Refresh from AxisCare** button refreshes the defaults for the current week
 - Dashboard results have separate cache keys for each date range. Refresh bypasses the cache, and a late response for an older range cannot replace the current range. Weekly defaults have their own cache keys and cannot fill a monthly or different-week report.
 - Both `/api/hiring` and `/api/retention` require the shared workspace session. AxisCare credentials and caregiver employment rows remain server-side. Only calculated counts, referral-source labels and timestamps reach the browser.
 
+### Time to hire and scheduling in version 1.4.0
+
+The new calculations use the existing AxisCare connection. Keep `AXISCARE_SITE_NUMBER` and `AXISCARE_API_TOKEN` in Netlify’s **Functions** scope. The token needs **Caregivers Read**, **Visits Read**, and **Schedules Read** for all features. Update the token’s permissions or replace it in Netlify as needed, then redeploy the entire project.
+
+**Time to hire**
+
+Weekly and monthly Recruiting reports can prefill **Average time to hire**. For each caregiver whose **hire date** falls within that report’s inclusive dates:
+
+`startDate − interviewDate = calendar days to hire`
+
+Add those days for the cohort and divide by the number of caregivers in that cohort. The form stores **total days** and **caregiver count** so dashboard rollups remain weighted by caregivers. For example, 8 days and 12 days for two hires fills 20 total days / 2 hires = **10 days**.
+
+The default goal is 10 days or less; an existing customized monthly goal is preserved. Current Active/Inactive status and later termination do not remove someone from the hiring cohort. A start date after the report’s end can be included once that date has occurred; the cohort is assigned by hire date. A future start, missing/invalid interview or start date, reversed date pair, unknown hire date or conflicting duplicate withholds this field for review. Other complete hiring/source defaults can still be used. A period with no hires is **N/A**, represented by 0/0, rather than a zero-day hire time.
+
+**Weekly averages**
+
+Dashboard weekly KPI cards and detail dialogs show a separate average across numeric reported weeks in the selected dashboard range. Weekly report entry also includes a **Saved weekly averages** panel for that same date range. An entered zero counts; blank weeks and N/A rates do not. For example, 6, 0, and 2 hires with one missing week yields **8 / 3 = 2.67 hires/week**.
+
+These averages do not replace totals, latest census snapshots, goal comparisons or weighted overall rates. For ratio KPIs, **mean weekly value** gives each numeric weekly rate equal weight, while the primary combined result continues to weight the underlying numerator and denominator. Averages use saved reports; an unsaved draft is excluded.
+
+**Scheduling defaults**
+
+Open **Enter KPIs → Scheduling → Weekly**, choose a completed Sunday–Saturday period, and review:
+
+| Field | Calculation |
+| --- | --- |
+| Billable hours | Scheduled hours from non-removed hourly visits eligible for billing under the linked schedule’s `doNotBill` setting. Includes open visits with no caregiver assigned. |
+| Payroll hours | Scheduled hours from non-removed hourly visits with an assigned caregiver and a linked schedule with `doNotPay = false`. |
+| Active client census | Distinct client IDs with at least one non-removed scheduled visit overlapping the reporting week, including open visits. |
+| Active caregivers · scheduled | Distinct assigned caregiver IDs on those visits, regardless of their current Active/Inactive label. |
+| Active-caregiver goal | Exactly the active client census entered in the same weekly report. Missing census leaves the dynamic target unresolved. |
+
+The people counts use **scheduled participation during the week**, as requested. They do not count everyone currently marked Active. Several visits for one person count that person once. The caregiver KPI uses the latest reported weekly snapshot on the main dashboard, with an additional average of reported weekly values. Its dashed chart target follows each week’s own client census.
+
+Hours use `scheduledStartDate` and `scheduledEndDate`, with overlap clipped to Sunday 00:00 through the following Sunday 00:00 in **America/New_York**. Boundary conversion accounts for daylight-saving changes. One day of padding is requested on either side to include overnight visits, then the results are clipped to the report week. Removed visits are excluded. Identical duplicate visit IDs count once; conflicting duplicates withhold affected defaults.
+
+The API supplies scheduled durations and schedule-level eligibility, rather than final invoice/payroll adjustments. Review unpaid breaks, travel, overtime adjustments, visit-specific changes and other differences against your final reports before saving. Daily and fixed-rate visits require manual hour review because those billing/pay arrangements cannot safely be converted into hours from this data alone.
+
+**Historical schedule limitation:** the documented schedule list returns schedules for currently active clients and may omit older schedules. The app uses dated visits for historical participation counts and joins their schedule IDs to available eligibility flags. If a dated visit cannot be matched, its hours are withheld instead of assuming it is billable/payable. Complete client/caregiver counts can still fill. Schedule flags reflect the settings available when fetched; changes since the reporting week also require reconciliation. Current schedules are never expanded to fabricate past visit occurrences.
+
+All defaults fill blank, untouched fields only. Saved values, zeroes, partial ratios and edits made while requests run are preserved. **Refresh from AxisCare** updates available calculations; **Use calculated value** explicitly replaces one field. Review and save before KPI cards or weekly averages change. Missing metadata is shown under the affected field, and manual entry remains available.
+
+Scheduling has its own aggregate-only cache for each reporting week, lasting up to six hours. Refresh bypasses it. No visit, client or caregiver rows, names, coordinates, memos, rates or credentials are sent to the browser or stored in the KPI database. Saved provenance records whether submitted values match the available calculation. A referral-source label remains the separately requested exception and can contain a person’s name as entered in AxisCare.
+
+The implementation follows the official [Caregivers API](https://static.axiscare.com/api/documentation.html#/operations/get-api-caregivers), [Visits API](https://static.axiscare.com/api/documentation.html#/operations/get-api-visits), and [Schedules API](https://static.axiscare.com/api/documentation.html#/operations/get-api-schedules). Live responses and reconciliation with your agency reports still need verification after deployment.
+
 ### Update an existing deployment
 
-Replace the project code with this version and redeploy on the **same Netlify site**, keeping `KPI_STORE_NAME`, your existing environment values, and any intentional local customizations. Shared reports stay in the same store. Add the AxisCare variables above to enable defaults. No data migration command or database reset is needed. Back up the workspace before merging code changes. Version 1.1.1 removes the 12-character access-code minimum from both the form and API. A nonblank shared code is required; SESSION_SECRET still requires at least 32 characters.
+Replace the project code with this version and redeploy on the **same Netlify site**, keeping `KPI_STORE_NAME`, your existing environment values, and any intentional local customizations. Shared reports stay in the same store. Add the AxisCare variables above to enable defaults. No data migration command or database reset is needed. Configuration upgrades add the new weekly time-to-hire and active-caregiver KPIs once, preserving custom goals, archived settings and report history. Back up the workspace before merging code changes. Version 1.1.1 removes the 12-character access-code minimum from both the form and API. A nonblank shared code is required; SESSION_SECRET still requires at least 32 characters.
 
 ### Alternative: deploy from Terminal
 
@@ -183,9 +229,9 @@ CSV export includes the selected role filter, actual reporting periods, numerato
 - Percentage metrics use eligible numerator/denominator counts. Across months or weeks, totals are divided to calculate a weighted rate. A zero denominator produces no percentage; an explicitly saved 0/0 counts as reported with no eligible observations.
 - Average contacts/day and average time to hire are also weighted from totals and counts.
 - New reporting periods capture their current goal when first saved. Editing a saved report retains its existing goal snapshot. Changing settings does not rewrite earlier goals.
-- Where non-additive goals change during the selected range, the combined card is labeled Tracking and the exact historical targets appear in its detail table.
+- Where non-additive goals change during the selected range, combined rates are labeled Tracking and exact historical targets appear in the detail table. Latest-snapshot KPIs compare the latest reported value with that same period’s goal.
 - Payroll's maximum equals that same week's billable hours minus 160, with a floor of zero. Without billable hours there is no calculated target.
-- Census uses the most recent reported snapshot, never a sum.
+- Census and active-caregiver totals use the most recent reported week, never a sum. Their separately labeled weekly averages use all numeric reported weeks.
 - Quarterly events and annual nominations are entered as monthly counts. Their dashboard totals start at the selected end date's calendar quarter/year and run through that date; they are labeled QTD/YTD.
 
 ## 6. Starting KPI definitions
@@ -203,6 +249,7 @@ Where you did not specify a cadence, these are editable starting assumptions. Co
 | Scheduler | Payroll hours | Weekly | At most billable minus 160 |
 | Scheduler | Caregiver terminations | Weekly | None yet |
 | Scheduler | Active client census | Weekly snapshot | None yet |
+| Scheduler | Active caregivers · scheduled | Weekly snapshot | Equal same-week active client census |
 | Scheduler | Missed shift hours | Weekly | None yet |
 | Scheduler | Unbillable overtime hours | Weekly | Strictly less than 40 |
 | RN / Client Care Coordinator | Client call cycle | Weekly | At least 30 |
@@ -213,6 +260,7 @@ Where you did not specify a cadence, these are editable starting assumptions. Co
 | RN / Client Care Coordinator | Hours added | Weekly | None yet |
 | Recruiter & Retention Manager | Caregivers hired | Monthly | At least 16 |
 | Recruiter & Retention Manager | Caregivers hired · weekly | Weekly | No goal yet |
+| Recruiter & Retention Manager | Average time to hire · weekly | Weekly | At most 10 days |
 | Recruiter & Retention Manager | Source of hire · weekly | Weekly | Hires by channel |
 | Recruiter & Retention Manager | Monthly workforce retention | Monthly | None yet |
 | Recruiter & Retention Manager | 30-day retention | Monthly | At least 50% |
@@ -251,7 +299,7 @@ Source-of-hire counts must equal the same weekly or monthly period's caregivers 
 - Backend: Netlify Function, Node 22, `@netlify/blobs` pinned at `11.1.9`.
 - Storage: site-wide Blobs store, strong reads, one key per role/cadence/period, plus a configuration key. Data survives normal production redeployments of the same Netlify site. Deleting the site/store removes data.
 - Conditional writes use ETags. If two people edit the same report/settings, the second save receives a conflict instead of silently overwriting the first. Different reports use independent keys.
-- This is a small-team aggregate KPI store, not a transactional payroll system. No patient or caregiver rows need to be entered into this app. The optional AxisCare calculation reads caregiver dates server-side and stores aggregate results only. Keep names and clinical details out of free-text notes.
+- This is a small-team aggregate KPI store, not a transactional payroll system. No patient or caregiver rows need to be entered into this app. The optional AxisCare calculation reads employment dates and dated visits with schedule eligibility flags server-side, strips unrelated fields immediately, and stores aggregate results only. Keep names and clinical details out of free-text notes.
 - API authentication uses an eight-hour signed HttpOnly, Secure, SameSite cookie. The shared code and session secret stay server-side. Mutations require the same origin; the API validates all values independently of the browser. A code-defined rate limit is included; confirm it appears in Netlify's deploy logs.
 - To revoke current sessions immediately, change `SESSION_SECRET` and redeploy. Changing only `APP_ACCESS_CODE` affects future unlocks; existing sessions remain valid until their eight-hour expiry.
 - Deploy previews on the same site can share site-wide Blobs. Use a separate staging site or distinct `KPI_STORE_NAME` and separate secrets for development.
@@ -267,7 +315,7 @@ npm run build   # Copy frontend to dist and automatically select your supplied l
 npm run demo    # Local sample-data server
 ```
 
-The tests cover calendar/year boundaries, timezone handling, weighted rates, missing/zero data, census snapshots, annual totals, payroll caps, source reconciliation, historical goals, API access, invalid input, conflicting saves, and rendering all three views and metric detail dialogs. The retention tests additionally cover inactive-versus-terminated records, exact milestone boundaries, calendar-year/leap-day anniversaries, monthly workforce cohorts, blank-only prefill, manual overrides, in-flight edits, report switching, optional credentials, safe pagination, aggregate-only caching, and saved calculation provenance. Referral-source checks cover Sunday–Saturday and custom-range boundaries across years, weekly configuration upgrades, dashboard stale-response handling, complete source lists, saved-report fallbacks without double-counting, and inclusive month boundaries, later departures, case/whitespace normalization, missing/type-only sources, duplicate caregivers, preserved manual/saved entries, explicit zero-hire reports, cache refresh, and source-count reconciliation. They use mock Blobs and AxisCare responses; they do not verify a live AxisCare/Netlify connection or browser layout. The source package intentionally excludes installed dependencies and generated `dist` files.
+The tests cover calendar/year boundaries, timezone handling, weighted rates, missing/zero data, census snapshots, annual totals, payroll caps, source reconciliation, historical goals, API access, invalid input, conflicting saves, and rendering all three views and metric detail dialogs. The retention tests additionally cover inactive-versus-terminated records, exact milestone boundaries, calendar-year/leap-day anniversaries, monthly workforce cohorts, blank-only prefill, manual overrides, in-flight edits, report switching, optional credentials, safe pagination, aggregate-only caching, and saved calculation provenance. Operations checks also cover interview/start date subtraction, missing or future dates, weekly averages including zeroes and excluding blanks, unique scheduled people, dynamic census goals, overnight clipping, daylight-saving changes, billing/payroll flags, unavailable historical metadata, safe pagination, preserved edits and stale responses. Referral-source checks cover Sunday–Saturday and custom-range boundaries across years, weekly configuration upgrades, dashboard stale-response handling, complete source lists, saved-report fallbacks without double-counting, and inclusive month boundaries, later departures, case/whitespace normalization, missing/type-only sources, duplicate caregivers, preserved manual/saved entries, explicit zero-hire reports, cache refresh, and source-count reconciliation. They use mock Blobs and AxisCare responses; they do not verify a live AxisCare/Netlify connection or browser layout. The source package intentionally excludes installed dependencies and generated `dist` files.
 
 Official deployment references checked during development:
 
@@ -290,8 +338,11 @@ Official deployment references checked during development:
 | An average or percentage is blank | Check the denominator; zero eligible observations produce no result. |
 | A saved report still shows an old goal | This preserves the goal captured for that period. New periods use the new goal. |
 | Data appears missing after a site change | Confirm the same Netlify site and `KPI_STORE_NAME` are being used. Demo data is separate. |
-| Referral sources do not appear | Deploy all version 1.3.0 files, open the desired weekly or monthly Recruiting report, and refresh from AxisCare. Saved values require **Use calculated value** to replace them. |
+| Referral sources do not appear | Deploy all version 1.4.0 files, open the desired weekly or monthly Recruiting report, and refresh from AxisCare. Saved values require **Use calculated value** to replace them. |
 | Retention defaults do not load | Set the optional AxisCare variables and redeploy; check read access and the API token. Manual entry remains available. |
+| Scheduling defaults say access denied | Ensure the token includes Visits Read and Schedules Read, update Netlify if the token changed, and redeploy. |
+| Scheduled hours stay blank but census fills | AxisCare may omit historical schedule flags, return a daily/fixed visit, or lack schedule permissions. Review the field warning; enter reconciled hours manually. |
+| Time to hire stays blank | Check interview/start dates for caregivers hired in that period. Missing or invalid pairs withhold the automatic average. |
 | Retention defaults say records need review | Correct missing/invalid hire or formal termination dates, then refresh. Affected defaults stay unchanged. |
 | A calculated value did not replace a saved value | This preserves your saved/manual entry. Use **Use calculated value** to replace it explicitly. |
 | Source-of-hire save is blocked | Source counts must equal the same reporting period's hires when both fields are provided. |

@@ -7,3 +7,11 @@
 .hiring-source-list:focus-visible{outline:2px solid #00d4ff;outline-offset:5px;border-radius:5px}
 #hiring-source-chart .feature-stat{margin-top:10px}
 .sources-panel .hiring-source-list{justify-content:flex-start;flex:none}
+.weekly-average{display:block;color:#4ee8ba;font-size:10px;line-height:1.6;margin:5px 0 3px;font-weight:550}
+.modal>.weekly-average{font-size:13px;margin-top:12px}
+.weekly-averages-panel{padding:20px}
+.weekly-averages-panel h3{font-size:14px}
+.weekly-averages-panel>p{color:#a3b4ce;font-size:10px;line-height:1.7;margin:9px 0}
+.weekly-averages-panel>div{padding:10px 0;border-top:1px solid #29364d;font-size:11px;color:#e8efff}
+.weekly-averages-panel .muted{font-size:10px;display:block;margin-top:4px}
+.goal-spark-legend{display:block;text-align:left;color:#ffc857;font-size:9px;margin:-4px 0 7px}

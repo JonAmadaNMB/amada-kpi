@@ -1,6 +1,7 @@
 import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
-import { defaultConfig, upgradeConfig, validateConfig, validateEntry, entryKey, periodEnd, retentionSources } from '../public/domain.js';
+import { defaultConfig, upgradeConfig, validateConfig, validateEntry, entryKey, periodEnd, retentionSources, schedulingSources } from '../public/domain.js';
 import { AxisCareError, axisCareConfigured, getRetentionDefaults, retentionCacheKey, getHiringDefaults, hiringCacheKey } from './axiscare.mjs';
+import { getSchedulingDefaults, schedulingCacheKey } from './axiscare-scheduling.mjs';
 const json = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...extra } });
 const safeEqual = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 const sign = (value, secret) => createHmac('sha256', secret).update(value).digest('base64url');
@@ -48,6 +49,10 @@ export function createHandler({ getStore, env = process.env, fetchImpl = fetch }
         const query = req.method === 'POST' ? await readBody(req) : Object.fromEntries(url.searchParams);
         return json(await getHiringDefaults({ store, env, start: query.start, end: query.end, cadence: query.cadence || 'range', refresh: req.method === 'POST', fetchImpl }));
       }
+      if (route === '/api/scheduling' && ['GET', 'POST'].includes(req.method)) {
+        const start = req.method === 'POST' ? (await readBody(req)).start : url.searchParams.get('start');
+        return json(await getSchedulingDefaults({ store, env, start, refresh: req.method === 'POST', fetchImpl }));
+      }
       if (route === '/api/state' && req.method === 'GET') {
         const keys = [];
         for await (const page of store.list({ prefix: 'entries/', paginate: true })) keys.push(...page.blobs.map(b => b.key));
@@ -57,7 +62,7 @@ export function createHandler({ getStore, env = process.env, fetchImpl = fetch }
           const records = await Promise.all(keys.slice(i, i + 12).map(async key => ({ key, record: await store.getWithMetadata(key, { type: 'json' }) })));
           for (const { key, record } of records) if (record) entries[key.slice('entries/'.length)] = { ...record.data, revision: record.etag };
         }
-        return json({ schemaVersion: 1, config, configRevision: configRecord?.etag ?? null, entries, integrations: { axisCareRetention: axisCareConfigured(env) } });
+        return json({ schemaVersion: 1, config, configRevision: configRecord?.etag ?? null, entries, integrations: { axisCareRetention: axisCareConfigured(env), axisCareScheduling: axisCareConfigured(env) } });
       }
       if (route === '/api/config' && req.method === 'PUT') {
         const body = await readBody(req);
@@ -81,6 +86,10 @@ export function createHandler({ getStore, env = process.env, fetchImpl = fetch }
           const cacheKey = body.entry.cadence === 'monthly' ? retentionCacheKey(env, body.entry.start.slice(0, 7)) : hiringCacheKey(env, body.entry.start, periodEnd(body.entry.start, 'weekly'), 'weekly');
           const cachedDefaults = await store.getWithMetadata(cacheKey, { type: 'json' });
           sources = retentionSources(body.entry.values, cachedDefaults?.data);
+        }
+        if (body.entry.roleId === 'scheduling' && body.entry.cadence === 'weekly' && axisCareConfigured(env)) {
+          const cachedDefaults = await store.getWithMetadata(schedulingCacheKey(env, body.entry.start), { type: 'json' });
+          sources = schedulingSources(body.entry.values, cachedDefaults?.data);
         }
         const entry = { roleId: body.entry.roleId, cadence: body.entry.cadence, start: body.entry.start, values: body.entry.values, notes: body.entry.notes, goals, updatedAt: new Date().toISOString(), retentionSources: sources };
         const result = await store.setJSON(key, entry, existing ? { onlyIfMatch: existing.etag } : { onlyIfNew: true });

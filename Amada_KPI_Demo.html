@@ -19,6 +19,14 @@ input,textarea,select{color:#f3f6ff;background:#101827;border:1px solid #526079;
 .hiring-source-list:focus-visible{outline:2px solid #00d4ff;outline-offset:5px;border-radius:5px}
 #hiring-source-chart .feature-stat{margin-top:10px}
 .sources-panel .hiring-source-list{justify-content:flex-start;flex:none}
+.weekly-average{display:block;color:#4ee8ba;font-size:10px;line-height:1.6;margin:5px 0 3px;font-weight:550}
+.modal>.weekly-average{font-size:13px;margin-top:12px}
+.weekly-averages-panel{padding:20px}
+.weekly-averages-panel h3{font-size:14px}
+.weekly-averages-panel>p{color:#a3b4ce;font-size:10px;line-height:1.7;margin:9px 0}
+.weekly-averages-panel>div{padding:10px 0;border-top:1px solid #29364d;font-size:11px;color:#e8efff}
+.weekly-averages-panel .muted{font-size:10px;display:block;margin-top:4px}
+.goal-spark-legend{display:block;text-align:left;color:#ffc857;font-size:9px;margin:-4px 0 7px}
 </style></head><body><div id="app"></div><div id="toast" role="status" aria-live="polite"></div><script type="module">const D = (() => {
 // Shared, dependency-free business rules. Calendar math uses UTC calendar dates;
 // today's date is always resolved in the agency's America/New_York timezone.
@@ -79,6 +87,14 @@ const RETENTION_IDS = ['monthly-retention', 'retention-30', 'retention-60', 'ret
 const MAX_SOURCE_CHANNELS = 200;
 const MAX_SOURCE_NAME_LENGTH = 200;
 const hiringFieldIds = cadence => cadence === 'weekly' ? { hired: 'hired-weekly', sources: 'sources-weekly' } : { hired: 'hired', sources: 'sources' };
+const timeToHireId = cadence => cadence === 'weekly' ? 'time-to-hire-weekly' : 'time-to-hire';
+const SCHEDULING_IDS = ['billable', 'payroll', 'census', 'active-caregivers'];
+function timeToHireMetric(cadence = 'monthly') {
+  return metric(timeToHireId(cadence), 'recruiting', `Average time to hire${cadence === 'weekly' ? ' · weekly' : ''}`, cadence, 'days', goal(null, 10), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total calendar days from interview to start', denominatorLabel: 'Caregivers hired in this period', description: 'For caregivers whose hire date falls in this report period, average start date minus interview date. Counts include later departures. Missing or invalid dates require review before applying the default.' });
+}
+function activeCaregiversMetric() {
+  return metric('active-caregivers', 'scheduling', 'Active caregivers · scheduled', 'weekly', 'count', goal(null, null, { dynamic: 'census', comparison: 'equal' }), { aggregation: 'latest', description: 'Unique caregivers assigned to non-removed visits overlapping this Sunday–Saturday week. Goal equals this same week’s active client census. Current Active/Inactive status is not used.' });
+}
 function weeklyHiringMetrics() {
   return [
     metric('hired-weekly', 'recruiting', 'Caregivers hired · weekly', 'weekly', 'count', goal(), { description: 'AxisCare hire dates from Sunday through Saturday, including caregivers who later left. The monthly hiring goal remains separate.' }),
@@ -92,24 +108,30 @@ function upgradeConfig(input) {
   const config = structuredClone(input);
   if (!config.metrics.some(m => m.id === 'monthly-retention')) config.metrics.push(monthlyRetentionMetric());
   for (const m of weeklyHiringMetrics()) if (!config.metrics.some(existing => existing.id === m.id)) config.metrics.push(m);
+  for (const m of [timeToHireMetric('weekly'), activeCaregiversMetric()]) if (!config.metrics.some(existing => existing.id === m.id)) config.metrics.push(m);
+  const timeToHire = config.metrics.find(m => m.id === 'time-to-hire');
+  if (timeToHire && !timeToHire.description) Object.assign(timeToHire, { description: timeToHireMetric().description, numeratorLabel: timeToHireMetric().numeratorLabel });
+  const census = config.metrics.find(m => m.id === 'census');
+  if (census?.description === 'Snapshot at the end of the week. The dashboard shows the latest snapshot, never a sum.') census.description = 'Unique clients with non-removed scheduled visits overlapping this reporting week. Dashboard shows the latest reported week; weekly averages are shown separately.';
   for (const m of config.metrics) if (RETENTION_IDS.includes(m.id)) {
     if (m.numeratorLabel === 'Caregivers still active at milestone') m.numeratorLabel = 'Caregivers retained through the milestone';
     if (m.description === 'Only include hires who have reached this milestone. Use a new eligible cohort each month; do not repeatedly count the same hires.') m.description = 'Hires whose milestone falls in this reporting month. Formal termination dates determine retention; inactive status does not reduce it.';
   }
-  config.version = Math.max(3, config.version || 1);
+  config.version = Math.max(4, config.version || 1);
   return config;
 }
 function defaultConfig() {
-  return { version: 3, roles: structuredClone(ROLES), metrics: [
+  return { version: 4, roles: structuredClone(ROLES), metrics: [
     metric('contacts', 'marketing', 'Contacts per day', 'weekly', 'contacts/day', goal(10, null, { stretch: 15 }), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total contacts', denominatorLabel: 'Working days', description: 'Average contacts per working day. Enter total contacts and days worked. 10 is the minimum; 15 is a stretch goal, so exceeding 15 still meets the goal.' }),
     metric('referrals', 'marketing', 'Referrals', 'weekly', 'count', goal(4)),
     metric('marketing-conversion', 'marketing', 'Assessment-to-sale conversion', 'weekly', 'percent', goal(75), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Assessments converted to sales', denominatorLabel: 'Assessments in the same cohort', description: 'Use the same assessment cohort in both counts. A zero denominator is not a 0% result.' }),
     metric('new-clients', 'marketing', 'New clients', 'weekly', 'count', goal(3)),
     metric('condition-hours', 'marketing', 'Hours added · condition changes', 'monthly', 'hours', goal(), { description: 'Additional hours for existing clients following a condition change.' }),
-    metric('billable', 'scheduling', 'Billable hours', 'weekly', 'hours', goal(1000)),
+    metric('billable', 'scheduling', 'Billable hours', 'weekly', 'hours', goal(1000), { description: 'Scheduled visit hours eligible for billing, including open visits. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.' }),
     metric('payroll', 'scheduling', 'Payroll hours', 'weekly', 'hours', goal(null, null, { dynamic: 'billable', offset: 160 }), { description: 'Maximum = billable hours in this same week minus 160, with a floor of zero.' }),
     metric('terminations', 'scheduling', 'Caregiver terminations', 'weekly', 'count', goal()),
-    metric('census', 'scheduling', 'Active client census', 'weekly', 'count', goal(), { aggregation: 'latest', description: 'Snapshot at the end of the week. The dashboard shows the latest snapshot, never a sum.' }),
+    metric('census', 'scheduling', 'Active client census', 'weekly', 'count', goal(), { aggregation: 'latest', description: 'Unique clients with non-removed scheduled visits overlapping this reporting week. Dashboard shows the latest reported week; weekly averages are shown separately.' }),
+    activeCaregiversMetric(),
     metric('missed', 'scheduling', 'Missed shift hours', 'weekly', 'hours', goal()),
     metric('overtime', 'scheduling', 'Unbillable overtime', 'weekly', 'hours', goal(null, 40, { strict: true })),
     metric('call-cycle', 'care', 'Client call cycle', 'weekly', 'count', goal(30)),
@@ -120,11 +142,12 @@ function defaultConfig() {
     metric('care-hours', 'care', 'Hours added', 'weekly', 'hours', goal()),
     metric('hired', 'recruiting', 'Caregivers hired', 'monthly', 'count', goal(16)),
     ...weeklyHiringMetrics(),
+    timeToHireMetric('weekly'),
     monthlyRetentionMetric(),
     ...[['30', 50], ['60', 45], ['90', 20], ['180', 15], ['365', 13]].map(([days, target]) => metric(`retention-${days}`, 'recruiting', days === '90' ? '90-day retention' : days === '180' ? '180-day retention' : days === '365' ? '1-year retention' : `${days}-day retention`, 'monthly', 'percent', goal(target), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Caregivers retained through the milestone', denominatorLabel: 'Hires eligible for this milestone', description: 'Hires whose milestone falls in this reporting month. Formal termination dates determine retention; inactive status does not reduce it.' })),
     metric('sources', 'recruiting', 'Source of hire', 'monthly', 'count', goal(), { kind: 'sources', description: 'AxisCare referral sources for caregivers hired during this month, including later departures. Counts by source reconcile to total hires. Missing sources appear as Not recorded. Conversion or ROI also needs applicant and cost data.' }),
     metric('engagement', 'recruiting', 'Contacts & engagement', 'weekly', 'count', goal(30), { description: 'Weekly by default; adjust the cadence in Administration if needed.' }),
-    metric('time-to-hire', 'recruiting', 'Average time to hire', 'monthly', 'days', goal(null, 10), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total days to hire across hires', denominatorLabel: 'Number of completed hires' }),
+    timeToHireMetric(),
     metric('placement', 'recruiting', 'Placement after orientation', 'monthly', 'percent', goal(98), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Caregivers placed with a client', denominatorLabel: 'Caregivers completing orientation' }),
     metric('recognition', 'recruiting', 'Recognition participation', 'monthly', 'count', goal()),
     metric('awards', 'recruiting', 'National Caregiver Award nominations', 'monthly', 'count', goal(5), { rollup: 'year', description: 'Enter this month’s nominations. The dashboard totals the calendar year through the selected end date, against the annual goal of 5.' }),
@@ -141,7 +164,11 @@ function numeric(metric, cell) {
 }
 function resolvedGoal(m, entry) {
   const g = entry?.goals?.[m.id] ?? m.goal;
-  if (g.dynamic) { const value = entry?.values?.[g.dynamic]?.value; return { ...g, max: typeof value === 'number' ? Math.max(0, value - g.offset) : null }; }
+  if (g.dynamic) {
+    const value = entry?.values?.[g.dynamic]?.value;
+    if (g.dynamic === 'census') return { ...g, min: typeof value === 'number' ? value : null, max: typeof value === 'number' ? value : null };
+    return { ...g, max: typeof value === 'number' ? Math.max(0, value - g.offset) : null };
+  }
   return g;
 }
 function status(value, g) {
@@ -157,6 +184,7 @@ function format(value, unit = 'count') {
   return n + (unit === 'percent' ? '%' : '');
 }
 function goalLabel(g, unit = 'count') {
+  if (g.dynamic === 'census') return g.min == null ? 'Equal active client census' : `Equal ${format(g.min)} clients`;
   if (g.dynamic) return `Billable − ${g.offset}h`;
   if (g.stretch != null) return `${format(g.min, unit)}–${format(g.stretch, unit)}`;
   if (g.min != null && g.max != null) return `${format(g.min, unit)}–${format(g.max, unit)}`;
@@ -189,9 +217,10 @@ function summary(m, entries, range) {
     delete g.dynamic;
   }
   const variableGoals = valid.some(p => p.goal.min !== lastGoal.min || p.goal.max !== lastGoal.max || p.goal.strict !== lastGoal.strict);
-  const resultStatus = variableGoals && !sumGoal && !m.rollup ? 'tracking' : status(value, g);
+  const resultStatus = variableGoals && !sumGoal && !m.rollup && m.aggregation !== 'latest' ? 'tracking' : status(value, g);
   const reported = points.filter(p => p.cell && (p.value != null || (m.kind === 'ratio' && p.cell.numerator === 0 && p.cell.denominator === 0))).length;
-  return { value, goal: g, state: resultStatus, points, reported, expected: expected.length, effective, variableGoals };
+  const weeklyAverage = m.cadence === 'weekly' && valid.length ? valid.reduce((n, p) => n + p.value, 0) / valid.length : null;
+  return { value, goal: g, state: resultStatus, points, reported, expected: expected.length, effective, variableGoals, weeklyAverage, averageWeeks: m.cadence === 'weekly' ? valid.length : 0 };
 }
 function validCalendarDate(value) {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(date(value).getTime()) && iso(date(value)) === value;
@@ -296,10 +325,113 @@ function calculateMonthlyHiring(caregivers, month) {
 function calculateWeeklyHiringDefaults(caregivers, start) {
   if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
   const end = periodEnd(start, 'weekly');
-  return { payloadVersion: 1, cadence: 'weekly', start, end, method: 'hire-date-referrals-v1', metrics: {}, hiring: calculateHiring(caregivers, { start, end }) };
+  return { payloadVersion: 2, cadence: 'weekly', start, end, method: 'hire-date-referrals-v1', metrics: {}, hiring: calculateHiring(caregivers, { start, end }), timeToHire: calculateTimeToHire(caregivers, { start, end }) };
 }
 function calculateRecruitingDefaults(caregivers, month) {
-  return { ...calculateMonthlyRetention(caregivers, month), payloadVersion: 2, hiring: calculateMonthlyHiring(caregivers, month) };
+  const start = month.length === 7 ? month + '-01' : month;
+  return { ...calculateMonthlyRetention(caregivers, month), payloadVersion: 3, hiring: calculateMonthlyHiring(caregivers, month), timeToHire: calculateTimeToHire(caregivers, { start, end: monthEnd(start) }) };
+}
+function calculateTimeToHire(caregivers, range, asOf = today()) {
+  if (!validCalendarDate(range.start) || !validCalendarDate(range.end) || range.start > range.end) throw Error('Invalid time-to-hire range.');
+  const seen = new Map(), issues = { missingHireDates: 0, invalidHireDates: 0, conflictingRecords: 0, missingInterviewDates: 0, invalidInterviewDates: 0, missingStartDates: 0, invalidStartDates: 0, reversedDates: 0, futureStarts: 0 };
+  let numerator = 0, denominator = 0, eligible = 0;
+  for (const c of caregivers) {
+    const id = String(c.id ?? '');
+    if (!id) throw Error('Caregiver records need an ID.');
+    const signature = JSON.stringify([c.hireDate ?? null, c.interviewDate ?? null, c.startDate ?? null]);
+    if (seen.has(id)) { if (seen.get(id) !== signature) issues.conflictingRecords++; continue; }
+    seen.set(id, signature);
+    if (!c.hireDate) { issues.missingHireDates++; continue; }
+    if (!validCalendarDate(c.hireDate)) { issues.invalidHireDates++; continue; }
+    if (c.hireDate < range.start || c.hireDate > range.end) continue;
+    eligible++;
+    const before = Object.values(issues).reduce((n, value) => n + value, 0);
+    if (!c.interviewDate) issues.missingInterviewDates++; else if (!validCalendarDate(c.interviewDate)) issues.invalidInterviewDates++;
+    if (!c.startDate) issues.missingStartDates++; else if (!validCalendarDate(c.startDate)) issues.invalidStartDates++;
+    if (Object.values(issues).reduce((n, value) => n + value, 0) !== before) continue;
+    if (c.startDate < c.interviewDate) { issues.reversedDates++; continue; }
+    if (c.startDate > asOf) { issues.futureStarts++; continue; }
+    numerator += Math.round((date(c.startDate) - date(c.interviewDate)) / 86400000);
+    denominator++;
+  }
+  const reasons = [];
+  if (issues.missingHireDates || issues.invalidHireDates) reasons.push('Valid hire dates are needed to identify the complete reporting cohort.');
+  if (issues.conflictingRecords) reasons.push('Duplicate caregiver records have conflicting hiring dates.');
+  if (issues.missingInterviewDates || issues.invalidInterviewDates || issues.missingStartDates || issues.invalidStartDates) reasons.push('Some caregivers hired in this period need valid interview and start dates.');
+  if (issues.reversedDates) reasons.push('Some start dates precede the interview date.');
+  if (issues.futureStarts) reasons.push('Some caregivers in this hiring cohort have not reached their start date yet.');
+  return { numerator, denominator, average: denominator ? numerator / denominator : null, eligible, blocked: reasons.length > 0, reasons, issues, method: 'interview-to-start-hire-cohort-v1' };
+}
+
+// Resolve Eastern calendar boundaries without assuming a fixed UTC offset.
+const boundaryFormatters = new Map();
+function zonedMidnight(day, timeZone = TZ) {
+  if (!validCalendarDate(day)) throw Error('Invalid calendar boundary.');
+  const parts = day.split('-').map(Number), target = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+  if (!boundaryFormatters.has(timeZone)) boundaryFormatters.set(timeZone, new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }));
+  const formatter = boundaryFormatters.get(timeZone);
+  let instant = target;
+  for (let n = 0; n < 4; n++) {
+    const p = Object.fromEntries(formatter.formatToParts(new Date(instant)).map(part => [part.type, part.value]));
+    const wall = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+    if (wall === target) return instant;
+    instant += target - wall;
+  }
+  throw Error('Calendar boundary could not be resolved.');
+}
+function visitScheduleId(id) { return String(id).match(/(?:^|:)s=(\d+)(?=:|$)/)?.[1] ?? null; }
+function scheduledInstant(value) {
+  if (typeof value !== 'string' || !validCalendarDate(value.slice(0, 10)) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return NaN;
+  return Date.parse(value);
+}
+function calculateSchedulingDefaults(visits, schedules, start, { scheduleError = '' } = {}) {
+  if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
+  const end = periodEnd(start, 'weekly'), from = zonedMidnight(start), until = zonedMidnight(addDays(end, 1));
+  const scheduleMap = new Map(), conflictingSchedules = new Set(), seen = new Map(), clients = new Set(), caregivers = new Set();
+  const reasons = Object.fromEntries(SCHEDULING_IDS.map(id => [id, new Set()]));
+  const issue = (ids, message) => ids.forEach(id => reasons[id].add(message));
+  let billable = 0, payroll = 0, includedVisits = 0;
+  for (const s of schedules) {
+    const id = String(s.scheduleId);
+    if (scheduleMap.has(id) && JSON.stringify(scheduleMap.get(id)) !== JSON.stringify(s)) conflictingSchedules.add(id);
+    scheduleMap.set(id, s);
+  }
+  for (const v of visits) {
+    const id = String(v.id ?? ''), signature = JSON.stringify(v);
+    if (!id) { issue(SCHEDULING_IDS, 'A visit is missing its identifier.'); continue; }
+    if (seen.has(id)) { if (seen.get(id) !== signature) issue(SCHEDULING_IDS, 'Duplicate visits have conflicting schedule data.'); continue; }
+    seen.set(id, signature);
+    if (v.removed === true) continue;
+    const a = scheduledInstant(v.scheduledStartDate), b = scheduledInstant(v.scheduledEndDate);
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) { issue(SCHEDULING_IDS, 'Some visits need valid scheduled start and end times.'); continue; }
+    const overlap = Math.min(b, until) - Math.max(a, from);
+    if (overlap <= 0) continue;
+    includedVisits++;
+    if (v.clientId != null) clients.add(String(v.clientId)); else issue(['census'], 'Some scheduled visits are missing a client identifier.');
+    if (v.caregiverId != null) caregivers.add(String(v.caregiverId));
+    else if (v.caregiverId === undefined) issue(['active-caregivers', 'payroll'], 'Some visits have unknown caregiver assignments.');
+    const scheduleId = visitScheduleId(id), s = scheduleId == null ? null : scheduleMap.get(scheduleId);
+    if (!s || conflictingSchedules.has(scheduleId)) {
+      issue(['billable'], scheduleError || 'Billing flags could not be verified for every dated visit. Some historical schedules may no longer be exposed by AxisCare.');
+      if (v.caregiverId != null) issue(['payroll'], scheduleError || 'Payroll flags could not be verified for every assigned dated visit. Some historical schedules may no longer be exposed by AxisCare.');
+      continue;
+    }
+    const hourly = v.type === 'Hourly' && (!s.type || s.type === 'Hourly');
+    if (typeof s.doNotBill !== 'boolean') issue(['billable'], 'Some schedules do not expose a do-not-bill setting.');
+    else if (!s.doNotBill) {
+      if (!hourly) issue(['billable'], 'Daily or fixed-rate visits need manual review before they can be expressed as billable hours.');
+      else billable += overlap / 3600000;
+    }
+    if (v.caregiverId != null) {
+      if (typeof s.doNotPay !== 'boolean') issue(['payroll'], 'Some schedules do not expose a do-not-pay setting.');
+      else if (!s.doNotPay) {
+        if (!hourly) issue(['payroll'], 'Daily or fixed-rate visits need manual review before they can be expressed as payroll hours.');
+        else payroll += overlap / 3600000;
+      }
+    }
+  }
+  const values = { billable: Math.round(billable * 100) / 100, payroll: Math.round(payroll * 100) / 100, census: clients.size, 'active-caregivers': caregivers.size };
+  return { payloadVersion: 1, cadence: 'weekly', start, end, method: 'scheduled-visits-v1', includedVisits, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], method: 'scheduled-visits-v1' }])) };
 }
 function sourceOfHirePrefill(rows, touched, calculated, saved = false) {
   if (!calculated || calculated.blocked || touched || saved || rows.some(r => normalizeSourceName(r.name) !== '' || String(r.count ?? '') !== '')) return null;
@@ -323,7 +455,13 @@ function retentionSources(values, defaults) {
     const matches = !hiring.blocked && (id === fields.hired ? values[id].value === hiring.totalHired : sourceListsMatch(values[id].sources, hiring.sources));
     result[id] = { source: matches ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: 'hire-date-referrals-v1' };
   }
+  const timeId = timeToHireId(defaults.cadence), time = defaults.timeToHire, cell = values[timeId];
+  if (cell && time) result[timeId] = { source: !time.blocked && cell.numerator === time.numerator && cell.denominator === time.denominator ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: time.method };
   return result;
+}
+function schedulingSources(values, defaults) {
+  if (!defaults?.configured) return {};
+  return Object.fromEntries(SCHEDULING_IDS.filter(id => values[id] && defaults.metrics?.[id]).map(id => [id, { source: !defaults.metrics[id].blocked && values[id].value === defaults.metrics[id].value ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: defaults.method }]));
 }
 function demoCaregivers() {
   const rows = [];
@@ -331,9 +469,21 @@ function demoCaregivers() {
     const hired = addDays(shiftMonth(today(), i), 1 + n);
     const tenure = [null, 20, 45, 70, 110, 190, 390, null][n % 8];
     const term = tenure == null ? null : addDays(hired, tenure);
-    rows.push({ id: `sample-${i}-${n}`, hireDate: hired, terminationDate: term && term <= today() ? term : null, status: { active: n % 3 !== 0, label: n % 3 === 0 ? 'Inactive' : 'Active' }, referredBy: n === 15 ? null : { type: 'Recruitment channel', name: ['Indeed', 'Employee referral', 'SC Works', 'Hiring event'][n % 4] } });
+    rows.push({ id: `sample-${i}-${n}`, hireDate: hired, interviewDate: addDays(hired, -(4 + n % 10)), startDate: addDays(hired, 2), terminationDate: term && term <= today() ? term : null, status: { active: n % 3 !== 0, label: n % 3 === 0 ? 'Inactive' : 'Active' }, referredBy: n === 15 ? null : { type: 'Recruitment channel', name: ['Indeed', 'Employee referral', 'SC Works', 'Hiring event'][n % 4] } });
   }
   return rows;
+}
+function demoSchedulingDefaults(start) {
+  const visits = [], schedules = [], seed = Math.floor(date(start).getTime() / 604800000), clientCount = 28 + seed % 6, caregiverCount = 27 + seed % 7;
+  for (let day = 0; day < 7; day++) {
+    const base = zonedMidnight(addDays(start, day));
+    for (let n = 0; n < 16; n++) {
+      const scheduleId = n + 1, instant = base + (6 + n % 3) * 3600000;
+      if (day === 0) schedules.push({ scheduleId, type: 'Hourly', doNotBill: n === 15, doNotPay: n === 14 });
+      visits.push({ id: 's=' + scheduleId + ':d=' + addDays(start, day), clientId: 1 + (day * 16 + n) % clientCount, caregiverId: n === 0 ? null : 1 + (day * 16 + n) % caregiverCount, scheduledStartDate: new Date(instant).toISOString(), scheduledEndDate: new Date(instant + 8 * 3600000).toISOString(), type: 'Hourly', removed: false });
+    }
+  }
+  return calculateSchedulingDefaults(visits, schedules, start);
 }
 function validateConfig(config, previous = null) {
   if (!config || !Array.isArray(config.roles) || !Array.isArray(config.metrics) || config.metrics.length > 100 || config.roles.length !== 4) throw Error('Invalid configuration. Keep the four roles and at most 100 KPIs.');
@@ -354,7 +504,11 @@ function validateConfig(config, previous = null) {
     if (g.min != null && g.max != null && g.min > g.max) throw Error('Minimum goal cannot exceed the maximum.');
     if (g.stretch != null && (typeof g.stretch !== 'number' || !Number.isFinite(g.stretch) || g.min == null || g.stretch < g.min || g.max != null)) throw Error('A stretch goal must be at least the minimum, with no maximum limit.');
     if (m.unit === 'percent' && [g.min, g.max, g.stretch].some(v => v > 100)) throw Error('Percentage goals cannot exceed 100.');
-    if (g.dynamic && (g.dynamic !== 'billable' || !Number.isFinite(g.offset) || g.offset < 0 || m.roleId !== 'scheduling' || m.cadence !== 'weekly')) throw Error('Invalid payroll goal.');
+    if (g.dynamic) {
+      const payroll = g.dynamic === 'billable' && Number.isFinite(g.offset) && g.offset >= 0 && m.roleId === 'scheduling' && m.cadence === 'weekly';
+      const censusMatch = g.dynamic === 'census' && g.comparison === 'equal' && m.id === 'active-caregivers' && m.roleId === 'scheduling' && m.cadence === 'weekly' && m.kind === 'number' && m.aggregation === 'latest';
+      if (!payroll && !censusMatch) throw Error('Invalid dynamic KPI goal.');
+    }
     if (typeof m.description !== 'string' || m.description.length > 600) throw Error('Description must be 600 characters or fewer.');
     const old = previous?.metrics.find(x => x.id === m.id);
     if (old && ['roleId', 'cadence', 'kind', 'aggregation', 'unit', 'rollup'].some(k => old[k] !== m[k])) throw Error('For a different calculation or cadence, archive this KPI and create a new one. This preserves its history.');
@@ -418,18 +572,23 @@ function buildDemo() {
       for (const [id, cell] of Object.entries(defaults.metrics)) values[id] = { numerator: cell.numerator, denominator: cell.denominator };
       values.hired = { value: defaults.hiring.totalHired };
       values.sources = { sources: defaults.hiring.sources };
+      values['time-to-hire'] = { numerator: defaults.timeToHire.numerator, denominator: defaults.timeToHire.denominator };
     }
     if (cadence === 'weekly' && role.id === 'recruiting') {
       const defaults = calculateWeeklyHiringDefaults(caregivers, start);
       values['hired-weekly'] = { value: defaults.hiring.totalHired };
       values['sources-weekly'] = { sources: defaults.hiring.sources };
+      values['time-to-hire-weekly'] = { numerator: defaults.timeToHire.numerator, denominator: defaults.timeToHire.denominator };
+    }
+    if (cadence === 'weekly' && role.id === 'scheduling') {
+      for (const [id, cell] of Object.entries(demoSchedulingDefaults(start).metrics)) values[id] = { value: cell.value };
     }
     if (Object.keys(values).length) entries[entryKey(role.id, cadence, start)] = { roleId: role.id, cadence, start, values, goals, notes: '', updatedAt: `${periodEnd(start, cadence)}T12:00:00Z`, revision: 'demo' };
   }
   return { schemaVersion: 1, config, entries, configRevision: null };
 }
 
-return { TZ, today, iso, date, addDays, monthStart, shiftMonth, monthEnd, weekStart, firstMonday, periodEnd, dueDate, shortDate, longDate, monthLabel, latestDue, presetRange, periods, ROLES, RETENTION_IDS, MAX_SOURCE_CHANNELS, MAX_SOURCE_NAME_LENGTH, hiringFieldIds, weeklyHiringMetrics, monthlyRetentionMetric, upgradeConfig, defaultConfig, entryKey, numeric, resolvedGoal, status, format, goalLabel, summary, validCalendarDate, retentionMilestone, calculateMonthlyRetention, retentionPrefill, normalizeSourceName, referralSourceLabel, calculateHiring, calculateMonthlyHiring, calculateWeeklyHiringDefaults, calculateRecruitingDefaults, sourceOfHirePrefill, sourceListsMatch, retentionSources, demoCaregivers, validateConfig, validateEntry, buildDemo };
+return { TZ, today, iso, date, addDays, monthStart, shiftMonth, monthEnd, weekStart, firstMonday, periodEnd, dueDate, shortDate, longDate, monthLabel, latestDue, presetRange, periods, ROLES, RETENTION_IDS, MAX_SOURCE_CHANNELS, MAX_SOURCE_NAME_LENGTH, hiringFieldIds, timeToHireId, SCHEDULING_IDS, timeToHireMetric, activeCaregiversMetric, weeklyHiringMetrics, monthlyRetentionMetric, upgradeConfig, defaultConfig, entryKey, numeric, resolvedGoal, status, format, goalLabel, summary, validCalendarDate, retentionMilestone, calculateMonthlyRetention, retentionPrefill, normalizeSourceName, referralSourceLabel, calculateHiring, calculateMonthlyHiring, calculateWeeklyHiringDefaults, calculateRecruitingDefaults, calculateTimeToHire, zonedMidnight, visitScheduleId, calculateSchedulingDefaults, sourceOfHirePrefill, sourceListsMatch, retentionSources, schedulingSources, demoCaregivers, demoSchedulingDefaults, validateConfig, validateEntry, buildDemo };
 })();
 const BRAND_LOGO = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MDAiIGhlaWdodD0iMTUwIiB2aWV3Qm94PSIwIDAgNjAwIDE1MCI+PHRleHQgeD0iMCIgeT0iOTIiIGZpbGw9IiNmZmYiIGZvbnQtZmFtaWx5PSJHZW9yZ2lhLHNlcmlmIiBmb250LXNpemU9Ijk1IiBsZXR0ZXItc3BhY2luZz0iMTMiPkFNQURBPC90ZXh0Pjx0ZXh0IHg9IjUiIHk9IjEzMyIgZmlsbD0iI2ZmNWJhOSIgZm9udC1mYW1pbHk9IkFyaWFsLHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMjQiIGxldHRlci1zcGFjaW5nPSIxNyI+U0VOSU9SIENBUkU8L3RleHQ+PC9zdmc+Cg==";
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -461,6 +620,7 @@ const icon = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" f
 const state = { tab: 'dashboard', role: 'all', entryRole: 'marketing', cadence: 'weekly', entryStart: D.latestDue('weekly'), range: D.presetRange('last-month'), preset: 'last-month', data: null, demo: true, dirty: false, busy: false, editor: null };
 const DEMO_KEY = 'amada-care-demo-v1';
 const retentionCache = new Map();
+const schedulingCache = new Map();
 let entryEpoch = 0, retentionTouched = new Set();
 let dashboardEpoch = 0;
 const hiringRangeCache = new Map();
@@ -475,7 +635,7 @@ function demoRead() {
   if (!demoStorage) data = memoryDemo ??= D.buildDemo();
   else { const saved = localStorage.getItem(DEMO_KEY); data = saved ? JSON.parse(saved) : D.buildDemo(); }
   data.config = D.upgradeConfig(data.config);
-  data.integrations = { axisCareRetention: true };
+  data.integrations = { axisCareRetention: true, axisCareScheduling: true };
   return data;
 }
 function demoWrite(data) { if (!demoStorage) { memoryDemo = data; return; } try { localStorage.setItem(DEMO_KEY, JSON.stringify(data)); } catch { throw Error('This browser could not save the demo. Your draft is still on screen. Free some browser storage and try again.'); } }
@@ -519,13 +679,25 @@ function miniChart(points, color, id, bars = false) {
   points.forEach((p, i) => { if (p.value == null) { if (segment.length) segments.push(segment); segment = []; } else segment.push([x(i), y(p.value)]); });
   if (segment.length) segments.push(segment);
   const g = points.at(-1)?.goal; const target = g?.min ?? g?.max;
-  return `<svg class="sparkline" viewBox="0 0 ${w} ${h}" role="img" aria-label="Trend for ${esc(id)}; details in metric table"><defs><linearGradient id="fill-${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${color}" stop-opacity=".28"/><stop offset="100%" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>${target != null ? `<path d="M0 ${y(target)}H280" stroke="#738198" stroke-dasharray="4 5" opacity=".6"/>` : ''}${bars ? points.map((p, i) => p.value == null ? '' : `<rect class="chart-bar" x="${x(i) - 7}" y="${y(p.value)}" width="14" height="${baseline - y(p.value)}" rx="3" fill="${color}"/>`).join('') : segments.map(seg => `<path d="M${seg[0][0]},${baseline} ${seg.map(p => `L${p[0]},${p[1]}`).join(' ')} L${seg.at(-1)[0]},${baseline}Z" fill="url(#fill-${id})"/><path class="chart-line" d="${seg.map((p, i) => `${i ? 'L' : 'M'}${p[0]},${p[1]}`).join(' ')}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>${seg.map(p => `<circle cx="${p[0]}" cy="${p[1]}" r="3" fill="${color}"/>`).join('')}`).join('')}</svg>`;
+  let targetMarkup = target != null ? `<path d="M0 ${y(target)}H280" stroke="#738198" stroke-dasharray="4 5" opacity=".6"/>` : '';
+  if (id === 'active-caregivers') {
+    const targets = []; let part = [];
+    points.forEach((p, i) => { const value = p.goal.min ?? p.goal.max; if (value == null) { if (part.length) targets.push(part); part = []; } else part.push([x(i), y(value)]); });
+    if (part.length) targets.push(part);
+    targetMarkup = targets.map(segment => `<path d="${segment.length === 1 ? 'M' + (segment[0][0] - 15) + ' ' + segment[0][1] + 'h30' : segment.map((p, i) => (i ? 'L' : 'M') + p[0] + ' ' + p[1]).join(' ')}" fill="none" stroke="#ffc857" stroke-width="1.8" stroke-dasharray="4 5"/>`).join('');
+  }
+  return `<svg class="sparkline" viewBox="0 0 ${w} ${h}" role="img" aria-label="Trend for ${esc(id)}; details in metric table"><defs><linearGradient id="fill-${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${color}" stop-opacity=".28"/><stop offset="100%" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>${targetMarkup}${bars ? points.map((p, i) => p.value == null ? '' : `<rect class="chart-bar" x="${x(i) - 7}" y="${y(p.value)}" width="14" height="${baseline - y(p.value)}" rx="3" fill="${color}"/>`).join('') : segments.map(seg => `<path d="M${seg[0][0]},${baseline} ${seg.map(p => `L${p[0]},${p[1]}`).join(' ')} L${seg.at(-1)[0]},${baseline}Z" fill="url(#fill-${id})"/><path class="chart-line" d="${seg.map((p, i) => `${i ? 'L' : 'M'}${p[0]},${p[1]}`).join(' ')}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>${seg.map(p => `<circle cx="${p[0]}" cy="${p[1]}" r="3" fill="${color}"/>`).join('')}`).join('')}</svg>`;
 }
 function metricCard(m, role, index = 0) {
   const s = D.summary(m, state.data.entries, state.range);
-  const label = isRetentionMetric(m) && s.value == null && s.reported > 0 ? 'No eligible caregivers' : s.state === 'behind' && s.goal.max != null && (s.value > s.goal.max || (s.goal.strict && s.value === s.goal.max)) ? 'Limit exceeded' : statusLabels[s.state];
+  const label = (isRetentionMetric(m) || isTimeToHireMetric(m)) && s.value == null && s.reported > 0 ? 'No eligible caregivers' : s.state === 'behind' && s.goal.max != null && (s.value > s.goal.max || (s.goal.strict && s.value === s.goal.max)) ? 'Limit exceeded' : statusLabels[s.state];
   const context = m.rollup === 'year' ? 'Year to date' : m.rollup === 'quarter' ? 'Quarter to date' : m.aggregation === 'latest' ? 'Latest snapshot' : m.kind === 'ratio' ? 'Weighted average' : m.aggregation === 'average' ? 'Period average' : 'Reported total';
-  return `<button class="metric-card reveal" style="--role:${role.color};--delay:${Math.min(index, 8) * 35}ms" data-action="metric" data-value="${m.id}"><div class="metric-top"><span>${esc(m.name)}</span><span class="cadence">${m.cadence === 'weekly' ? 'WEEKLY' : 'MONTHLY'}</span></div><div class="metric-number">${D.format(s.value, m.unit)}<small>${m.unit === 'hours' ? 'hrs' : m.unit === 'days' ? 'days' : m.unit === 'contacts/day' ? '/ day' : ''}</small></div><div class="metric-context">${context}${m.rollup ? ` · through ${D.shortDate(state.range.end)}` : ''}</div>${miniChart(s.points, role.color, m.id, m.unit === 'count' && m.aggregation === 'sum')}<div class="metric-bottom"><span class="status ${s.state}"><i></i>${label}</span><span class="goal-caption">${s.variableGoals && m.aggregation !== 'sum' ? 'Goals varied' : 'Goal ' + D.goalLabel(s.goal, m.unit)}</span></div><div class="coverage">${s.reported}/${s.expected} ${m.cadence === 'weekly' ? 'weeks' : 'months'} reported ${icon('arrow')}</div></button>`;
+  return `<button class="metric-card reveal" style="--role:${role.color};--delay:${Math.min(index, 8) * 35}ms" data-action="metric" data-value="${m.id}"><div class="metric-top"><span>${esc(m.name)}</span><span class="cadence">${m.cadence === 'weekly' ? 'WEEKLY' : 'MONTHLY'}</span></div><div class="metric-number">${D.format(s.value, m.unit)}<small>${m.unit === 'hours' ? 'hrs' : m.unit === 'days' ? 'days' : m.unit === 'contacts/day' ? '/ day' : ''}</small></div><div class="metric-context">${context}${m.rollup ? ` · through ${D.shortDate(state.range.end)}` : ''}</div>${weeklyAverageCaption(m, s)}${miniChart(s.points, role.color, m.id, m.unit === 'count' && m.aggregation === 'sum')}${m.id === 'active-caregivers' ? '<span class="goal-spark-legend">Dashed line: goal for each week</span>' : ''}<div class="metric-bottom"><span class="status ${s.state}"><i></i>${label}</span><span class="goal-caption">${s.variableGoals && !['sum', 'latest'].includes(m.aggregation) ? 'Goals varied' : 'Goal ' + D.goalLabel(s.goal, m.unit)}</span></div><div class="coverage">${s.reported}/${s.expected} ${m.cadence === 'weekly' ? 'weeks' : 'months'} reported ${icon('arrow')}</div></button>`;
+}
+function weeklyAverageCaption(m, summary) {
+  if (m.cadence !== 'weekly' || summary.weeklyAverage == null) return '';
+  const value = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(summary.weeklyAverage) + (m.unit === 'percent' ? '%' : '');
+  return `<span class="weekly-average">${value}${m.kind === 'ratio' ? ' mean weekly value' : ' avg / week'} · ${summary.averageWeeks} reported</span>`;
 }
 function largeChart(m, color) {
   const s = D.summary(m, state.data.entries, state.range), points = s.points;
@@ -598,18 +770,28 @@ function dashboard() {
 }
 function metricModal(id) {
   const m = state.data.config.metrics.find(m => m.id === id), role = state.data.config.roles.find(r => r.id === m.roleId), s = D.summary(m, state.data.entries, state.range);
-  const body = `<p class="eyebrow" style="color:${role.color}">${esc(role.name)} · ${m.cadence}</p><h2 id="modal-title">${esc(m.name)}</h2><p class="muted">${esc(m.description || 'Actuals and goals for each completed reporting period.')}</p><div class="modal-total"><strong>${D.format(s.value, m.unit)}</strong><span>${D.goalLabel(s.goal, m.unit)} ${m.rollup === 'year' ? 'annual goal' : m.rollup === 'quarter' ? 'quarterly goal' : 'goal for reported periods'}</span></div><p class="chart-caption">${D.longDate(s.effective.start)} – ${D.longDate(s.effective.end)} · ${s.reported}/${s.expected} periods reported</p><div class="table-wrap"><table><thead><tr><th>Period ending</th><th>Actual</th><th>Goal</th><th>Status</th></tr></thead><tbody>${s.points.map(p => `<tr><td>${D.longDate(p.end)}</td><td>${D.format(p.value, m.unit)}${p.cell && m.kind === 'ratio' ? `<small class="cell-meta">${p.cell.numerator} / ${p.cell.denominator}</small>` : ''}${p.cell?.sources ? `<small class="cell-meta">${p.cell.sources.map(row => `${esc(row.name)}: ${row.count}`).join('<br>')}</small>` : ''}</td><td>${D.goalLabel(p.goal, m.unit)}</td><td><span class="status ${D.status(p.value, p.goal)}">${statusLabels[D.status(p.value, p.goal)]}</span></td></tr>`).join('') || '<tr><td colspan="4">No completed periods in this range.</td></tr>'}</tbody></table></div>${s.variableGoals ? '<p class="chart-caption">Goals changed during this range. Period targets are preserved above. Non-additive results have no combined goal status.</p>' : ''}<button class="button primary" data-action="role-entry" data-value="${m.roleId}" data-cadence="${m.cadence}">Enter ${esc(role.short)} KPIs ${icon('arrow')}</button>`;
+  const body = `<p class="eyebrow" style="color:${role.color}">${esc(role.name)} · ${m.cadence}</p><h2 id="modal-title">${esc(m.name)}</h2><p class="muted">${esc(m.description || 'Actuals and goals for each completed reporting period.')}</p><div class="modal-total"><strong>${D.format(s.value, m.unit)}</strong><span>${D.goalLabel(s.goal, m.unit)} ${m.rollup === 'year' ? 'annual goal' : m.rollup === 'quarter' ? 'quarterly goal' : 'goal for reported periods'}</span></div><p class="chart-caption">${D.longDate(s.effective.start)} – ${D.longDate(s.effective.end)} · ${s.reported}/${s.expected} periods reported</p>${weeklyAverageCaption(m, s)}<div class="table-wrap"><table><thead><tr><th>Period ending</th><th>Actual</th><th>Goal</th><th>Status</th></tr></thead><tbody>${s.points.map(p => `<tr><td>${D.longDate(p.end)}</td><td>${D.format(p.value, m.unit)}${p.cell && m.kind === 'ratio' ? `<small class="cell-meta">${p.cell.numerator} / ${p.cell.denominator}</small>` : ''}${p.cell?.sources ? `<small class="cell-meta">${p.cell.sources.map(row => `${esc(row.name)}: ${row.count}`).join('<br>')}</small>` : ''}</td><td>${D.goalLabel(p.goal, m.unit)}</td><td><span class="status ${D.status(p.value, p.goal)}">${statusLabels[D.status(p.value, p.goal)]}</span></td></tr>`).join('') || '<tr><td colspan="4">No completed periods in this range.</td></tr>'}</tbody></table></div>${s.variableGoals ? '<p class="chart-caption">Goals changed during this range. Period targets are preserved above. Non-additive results have no combined goal status.</p>' : ''}<button class="button primary" data-action="role-entry" data-value="${m.roleId}" data-cadence="${m.cadence}">Enter ${esc(role.short)} KPIs ${icon('arrow')}</button>`;
   openModal(body);
 }
 let modalReturn;
 function openModal(body) { modalReturn = document.activeElement; $('#modal-root').innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><button class="icon-button modal-close" data-action="close-modal" aria-label="Close dialog">${icon('close')}</button>${body}</section></div>`; document.body.classList.add('modal-open'); $('.modal-close').focus(); }
 function closeModal() { $('#modal-root').innerHTML = ''; document.body.classList.remove('modal-open'); state.editor = null; modalReturn?.focus(); }
 function roleTabs(selected, action) { return `<div class="entry-role-tabs" role="group" aria-label="Choose role">${state.data.config.roles.map(r => `<button class="${r.id === selected ? 'selected' : ''}" data-action="${action}" data-value="${r.id}" style="--role:${r.color}">${icon(r.icon)}<span>${esc(r.short)}</span></button>`).join('')}</div>`; }
+function isTimeToHireMetric(m) { return m.roleId === 'recruiting' && m.id === D.timeToHireId(m.cadence) && m.kind === 'ratio' && m.unit === 'days'; }
 function isRetentionMetric(m) { return D.RETENTION_IDS.includes(m.id) && m.roleId === 'recruiting' && m.cadence === 'monthly' && m.kind === 'ratio' && m.unit === 'percent'; }
 const recruitingMemoKey = () => `${state.demo ? 'demo' : 'live'}/${state.cadence === 'weekly' ? 'weekly/' + state.entryStart : state.entryStart.slice(0, 7)}`;
 function retentionPanel() {
   if (state.entryRole !== 'recruiting') return '';
   return `<section class="retention-panel" aria-label="Automatic recruiting defaults"><div class="retention-panel-title">${icon('refresh')}<strong>${state.cadence === 'weekly' ? 'Weekly hiring' : 'Monthly recruiting'} defaults</strong><button type="button" class="text-button" data-action="refresh-retention" id="refresh-retention">Refresh from ${state.demo ? 'sample records' : 'AxisCare'}</button></div><p>New hires and referral sources use hire dates ${state.cadence === 'weekly' ? 'from Sunday through Saturday' : 'in this report month'}, including later departures.${state.cadence === 'monthly' ? ' Retention uses formal termination dates only.' : ''}</p><div id="retention-status" role="status" aria-live="polite">Loading calculated defaults…</div></section>`;
+}
+function schedulingPanel() {
+  if (state.entryRole !== 'scheduling' || state.cadence !== 'weekly') return '';
+  return `<section class="retention-panel" aria-label="Automatic scheduling defaults"><div class="retention-panel-title">${icon('refresh')}<strong>Weekly schedule defaults</strong><button type="button" class="text-button" data-action="refresh-scheduling" id="refresh-scheduling">Refresh from ${state.demo ? 'sample records' : 'AxisCare'}</button></div><p>Counts use people with non-removed scheduled visits in this week. Billable hours include open billable visits; payroll hours require an assigned caregiver. Hours use scheduled times and the schedule settings currently available in AxisCare. Review billing and payroll adjustments before saving.</p><div id="scheduling-status" role="status" aria-live="polite">Loading schedule defaults…</div></section>`;
+}
+function entryWeeklyAverages() {
+  if (state.cadence !== 'weekly') return '';
+  const metrics = state.data.config.metrics.filter(m => m.active && m.roleId === state.entryRole && m.cadence === 'weekly');
+  return `<section class="panel weekly-averages-panel"><h3>Saved weekly averages</h3><p>${D.shortDate(state.range.start)} – ${D.longDate(state.range.end)}</p>${metrics.map(m => { const summary = D.summary(m, state.data.entries, state.range); return `<div><span>${esc(m.name)}</span>${weeklyAverageCaption(m, summary) || '<span class="muted">No numeric weeks reported</span>'}</div>`; }).join('')}<p>Uses the dashboard date range and saved weekly values. Entered zeroes count; blank weeks and N/A rates are excluded. Rate totals on the dashboard remain weighted.</p></section>`;
 }
 function currentSourceRows() {
   return $$('.source-rows[data-metric="' + D.hiringFieldIds(state.cadence).sources + '"] .source-row').map(row => ({ name: $('[data-source="name"]', row).value, count: $('[data-source="count"]', row).value }));
@@ -686,11 +868,13 @@ async function loadRetentionDefaults({ refresh = false } = {}) {
       retentionHint(m.id, defaults);
     }
     if (applyHiringDefaults(defaults)) filled = true;
+    const timeMetric = state.data.config.metrics.find(m => m.active && m.roleId === 'recruiting' && m.id === D.timeToHireId(cadence));
+    if (timeMetric && applyCalculatedField(timeMetric, defaults.timeToHire, defaults)) filled = true;
     hiringHint(defaults);
     if (filled) markDirty();
-    const blocked = Object.values(defaults.metrics ?? {}).some(c => c.blocked) || defaults.hiring?.blocked;
+    const blocked = Object.values(defaults.metrics ?? {}).some(c => c.blocked) || defaults.hiring?.blocked || defaults.timeToHire?.blocked;
     const stamp = new Date(defaults.calculatedAt).toLocaleString('en-US', { timeZone: D.TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-    $('#retention-status').textContent = blocked ? 'Some defaults need corrected hire or termination dates. Affected fields remain unchanged; review the warnings below.' : `${state.demo ? 'Sample records' : 'AxisCare'} calculated ${stamp} ET. Blank, untouched fields are filled. Review and save the report to update saved KPI cards. The source chart reads AxisCare directly.`;
+    $('#retention-status').textContent = blocked ? 'Some defaults need corrected hire, interview, start, or termination dates. Affected fields remain unchanged; review the warnings below.' : `${state.demo ? 'Sample records' : 'AxisCare'} calculated ${stamp} ET. Blank, untouched fields are filled. Review and save the report to update saved KPI cards. The source chart reads AxisCare directly.`;
     if (blocked) {
       const issues = defaults.issues ?? defaults.hiring?.issues ?? {};
       $('#retention-status').textContent += ` Missing hire dates: ${issues.missingHireDates}; invalid hire dates: ${issues.invalidHireDates}; invalid termination dates: ${issues.invalidTerminationDates ?? 0}; terminated records without a date: ${issues.terminatedWithoutDate ?? 0}.`;
@@ -698,14 +882,72 @@ async function loadRetentionDefaults({ refresh = false } = {}) {
   } catch (e) { if (retentionContextMatches(epoch, start, cadence)) $('#retention-status').textContent = `${e.message} Existing values are unchanged; manual entry remains available.`; }
   finally { if (retentionContextMatches(epoch, start, cadence) && button?.isConnected) button.disabled = false; }
 }
+function calculatedFieldHint(m, calculation, defaults) {
+  const target = $('#calculated-info-' + m.id), form = $('#entry-form');
+  if (!target || !calculation || !form?.elements) return;
+  if (calculation.blocked) { target.innerHTML = `<span class="retention-warning">${esc(calculation.reasons.join(' '))} Enter verified values manually or correct AxisCare and refresh.</span>`; return; }
+  const suffixes = m.kind === 'ratio' ? ['numerator', 'denominator'] : ['value'];
+  const matches = suffixes.every(key => { const input = form.elements.namedItem(m.id + '__' + key); return input && input.value !== '' && Number(input.value) === calculation[key]; });
+  const value = m.kind === 'ratio' ? calculation.denominator ? `${D.format(calculation.numerator / calculation.denominator, m.unit)} days · ${calculation.numerator} days / ${calculation.denominator} hires` : 'N/A · no caregivers hired in this period' : D.format(calculation.value, m.unit) + (m.unit === 'hours' ? ' scheduled hours' : ' people');
+  target.innerHTML = `<span><strong>${defaults.source === 'AxisCare' ? 'AxisCare' : 'Sample records'}: ${value}</strong><small>${m.kind === 'ratio' ? 'Interview-to-start calendar days for the same hire-date cohort. ' : ''}${matches ? 'Matches the calculated default.' : 'Saved and manually entered values are preserved.'}</small></span>${!matches ? `<button type="button" class="text-button" data-action="use-calculated" data-value="${m.id}">Use calculated value</button>` : ''}`;
+}
+function applyCalculatedField(m, calculation, defaults, explicit = false) {
+  if (!calculation || !m.active) return false;
+  const form = $('#entry-form'), ratio = m.kind === 'ratio', suffixes = ratio ? ['numerator', 'denominator'] : ['value'];
+  const inputs = suffixes.map(key => form?.elements?.namedItem(m.id + '__' + key));
+  let filled = false;
+  if (!state.busy && !calculation.blocked && inputs.every(Boolean) && (explicit || (!retentionTouched.has(m.id) && inputs.every(input => input.value === '')))) {
+    inputs.forEach((input, i) => input.value = calculation[suffixes[i]]);
+    if (ratio) $('#result-' + m.id).textContent = calculation.denominator ? D.format(calculation.numerator / calculation.denominator, m.unit) : 'N/A';
+    if (explicit) retentionTouched.add(m.id);
+    filled = true;
+  }
+  calculatedFieldHint(m, calculation, defaults);
+  return filled;
+}
+function updateDynamicGoals() {
+  if (state.tab !== 'entry' || state.entryRole !== 'scheduling') return;
+  const form = $('#entry-form'), old = state.data.entries[D.entryKey(state.entryRole, state.cadence, state.entryStart)], values = {};
+  for (const id of ['census', 'billable']) {
+    const value = form?.elements?.namedItem(id + '__value')?.value;
+    if (value != null && value !== '' && Number.isFinite(Number(value)) && Number(value) >= 0) values[id] = { value: Number(value) };
+  }
+  for (const m of state.data.config.metrics.filter(m => m.roleId === 'scheduling' && m.cadence === state.cadence && m.goal.dynamic)) {
+    const label = $('#field-goal-' + m.id);
+    if (label) label.textContent = 'Goal: ' + D.goalLabel(D.resolvedGoal(m, { goals: old?.goals, values }), m.unit);
+  }
+}
+async function loadSchedulingDefaults({ refresh = false } = {}) {
+  if (state.tab !== 'entry' || state.entryRole !== 'scheduling' || state.cadence !== 'weekly') return;
+  const epoch = entryEpoch, start = state.entryStart, memo = `${state.demo ? 'demo' : 'live'}/${start}`;
+  const matches = () => state.tab === 'entry' && state.entryRole === 'scheduling' && state.cadence === 'weekly' && state.entryStart === start && entryEpoch === epoch;
+  const button = $('#refresh-scheduling'); if (button) button.disabled = true;
+  try {
+    let defaults = !refresh ? schedulingCache.get(memo) : null;
+    if (defaults && Date.now() - Date.parse(defaults.calculatedAt) >= 6 * 60 * 60 * 1000) defaults = null;
+    if (!defaults) defaults = state.demo ? { ...D.demoSchedulingDefaults(start), configured: true, source: 'Sample records', calculatedAt: new Date().toISOString() } : await api(refresh ? 'scheduling' : 'scheduling?' + new URLSearchParams({ start }), refresh ? 'POST' : 'GET', refresh ? { start } : undefined);
+    if (!matches()) return;
+    if (!defaults.configured) { $('#scheduling-status').textContent = defaults.message; return; }
+    schedulingCache.set(memo, defaults);
+    let filled = false;
+    for (const m of state.data.config.metrics.filter(m => m.active && m.roleId === 'scheduling' && m.cadence === 'weekly' && D.SCHEDULING_IDS.includes(m.id) && m.kind === 'number')) if (applyCalculatedField(m, defaults.metrics[m.id], defaults)) filled = true;
+    updateDynamicGoals();
+    if (filled) markDirty();
+    const blocked = Object.values(defaults.metrics).some(value => value.blocked), stamp = new Date(defaults.calculatedAt).toLocaleString('en-US', { timeZone: D.TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    $('#scheduling-status').textContent = `${defaults.source === 'AxisCare' ? 'AxisCare' : 'Sample records'} calculated ${stamp} ET from ${defaults.includedVisits} scheduled visits. ${blocked ? 'Some defaults need review; affected fields were preserved.' : 'Blank, untouched fields are filled.'} Review and save to update your KPI cards.`;
+  } catch (error) { if (matches()) $('#scheduling-status').textContent = error.message + ' Existing values are unchanged; manual entry remains available.'; }
+  finally { if (matches() && button?.isConnected) button.disabled = false; }
+}
 function entryView() {
   entryEpoch++; retentionTouched = new Set();
   const { config, entries } = state.data, role = config.roles.find(r => r.id === state.entryRole), key = D.entryKey(role.id, state.cadence, state.entryStart), existing = entries[key];
   const fields = D.hiringFieldIds(state.cadence);
   sourceEntryState = { saved: existing?.values[fields.sources] != null, reportedEmpty: existing?.values[fields.sources]?.sources?.length === 0 };
   const metrics = config.metrics.filter(m => m.active && m.roleId === role.id && m.cadence === state.cadence);
-  $('#main').innerHTML = `<div class="page-heading"><div><p class="eyebrow">SMALL INPUTS. MEANINGFUL PROGRESS.</p><h1>Make your work <span>count.</span></h1><p class="subtitle">One report at a time. A stronger picture of care.</p></div><span class="badge ${state.demo ? 'amber' : 'green'}">${state.demo ? 'Sample data' : 'Shared with your team'}</span></div>${roleTabs(state.entryRole, 'entry-role')}<div class="entry-layout"><section class="panel entry-panel"><div class="report-toolbar"><div class="segmented" role="group" aria-label="Reporting cadence"><button data-action="cadence" data-value="weekly" class="${state.cadence === 'weekly' ? 'selected' : ''}">Weekly</button><button data-action="cadence" data-value="monthly" class="${state.cadence === 'monthly' ? 'selected' : ''}">Monthly</button></div><label class="period-picker">${state.cadence === 'weekly' ? 'Week starting Sunday' : 'Reporting month'}<input id="entry-period" type="${state.cadence === 'weekly' ? 'date' : 'month'}" value="${state.cadence === 'weekly' ? state.entryStart : state.entryStart.slice(0, 7)}" max="${state.cadence === 'weekly' ? D.addDays(D.weekStart(D.today()), -7) : D.shiftMonth(D.today(), -1).slice(0, 7)}" min="${state.cadence === 'weekly' ? '2020-01-05' : '2020-01'}"/></label></div><div class="report-title"><h2>${state.cadence === 'weekly' ? D.shortDate(state.entryStart) + ' – ' + D.longDate(D.periodEnd(state.entryStart, state.cadence)) : D.monthLabel(state.entryStart)}</h2><p>Due ${D.longDate(D.dueDate(state.entryStart, state.cadence))} <span>·</span> ${existing ? 'Previously saved · edit to update' : 'Ready for your first entry'}</p></div>${retentionPanel()}<form id="entry-form" novalidate><div class="entry-fields">${metrics.map(m => entryField(m, existing?.values[m.id], existing)).join('') || '<div class="empty-state">No KPIs use this cadence for this role. Choose the other cadence or add one in Administration.</div>'}</div>${metrics.length ? `<label class="notes-label" for="notes">Context & notes <span>Optional · team-level information only</span></label><textarea id="notes" name="notes" rows="3" maxlength="2000" placeholder="What helped? What needs attention? Please keep client and caregiver names out of these notes.">${esc(existing?.notes)}</textarea><div class="save-footer"><div><span id="draft-state">${existing ? 'Saved report' : 'No changes yet'}</span><small>Blank = not reported. Enter 0 for a true zero.</small></div><button class="button primary" type="submit">${icon('check')}Save ${state.cadence === 'weekly' ? 'weekly' : 'monthly'} report</button></div><p id="entry-error" class="form-error" role="alert"></p>` : ''}</form></section><aside class="entry-aside"><div class="panel reporting-guide"><div class="guide-glyph">${icon('calendar')}</div><p class="eyebrow">A RHYTHM THAT WORKS</p><h3>Know your reporting dates.</h3><div class="guide-row"><span>01</span><div><strong>Weekly check-in</strong><p>Sunday through Saturday. Enter on the following Monday.</p></div></div><div class="guide-row"><span>02</span><div><strong>Monthly reflection</strong><p>Enter the prior calendar month on the first Monday of the new month.</p></div></div><div class="guide-note">${icon('clock')} All reporting uses Eastern Time.</div></div><div class="panel due-panel"><h3>Latest reports due</h3>${['weekly', 'monthly'].map(c => { const start = D.latestDue(c), record = entries[D.entryKey(role.id, c, start)], relevant = config.metrics.filter(m => m.active && m.roleId === role.id && m.cadence === c), filled = relevant.filter(m => D.numeric(m, record?.values[m.id]) != null).length; return `<button class="due-item" data-action="due" data-value="${c}" ${!relevant.length ? 'disabled' : ''}><div><strong>${c === 'weekly' ? 'Weekly' : 'Monthly'} <span>${filled}/${relevant.length}</span></strong><small>${c === 'weekly' ? D.shortDate(start) + ' – ' + D.shortDate(D.periodEnd(start, c)) : D.monthLabel(start)}</small></div><span class="due-state ${filled === relevant.length && relevant.length ? 'done' : ''}">${icon(filled === relevant.length && relevant.length ? 'check' : 'arrow')}</span></button>`; }).join('')}</div><p class="aside-note">Saving updates this role and period. Existing reports keep their original goal snapshots, even when you adjust future goals.</p></aside></div>`;
+  $('#main').innerHTML = `<div class="page-heading"><div><p class="eyebrow">SMALL INPUTS. MEANINGFUL PROGRESS.</p><h1>Make your work <span>count.</span></h1><p class="subtitle">One report at a time. A stronger picture of care.</p></div><span class="badge ${state.demo ? 'amber' : 'green'}">${state.demo ? 'Sample data' : 'Shared with your team'}</span></div>${roleTabs(state.entryRole, 'entry-role')}<div class="entry-layout"><section class="panel entry-panel"><div class="report-toolbar"><div class="segmented" role="group" aria-label="Reporting cadence"><button data-action="cadence" data-value="weekly" class="${state.cadence === 'weekly' ? 'selected' : ''}">Weekly</button><button data-action="cadence" data-value="monthly" class="${state.cadence === 'monthly' ? 'selected' : ''}">Monthly</button></div><label class="period-picker">${state.cadence === 'weekly' ? 'Week starting Sunday' : 'Reporting month'}<input id="entry-period" type="${state.cadence === 'weekly' ? 'date' : 'month'}" value="${state.cadence === 'weekly' ? state.entryStart : state.entryStart.slice(0, 7)}" max="${state.cadence === 'weekly' ? D.addDays(D.weekStart(D.today()), -7) : D.shiftMonth(D.today(), -1).slice(0, 7)}" min="${state.cadence === 'weekly' ? '2020-01-05' : '2020-01'}"/></label></div><div class="report-title"><h2>${state.cadence === 'weekly' ? D.shortDate(state.entryStart) + ' – ' + D.longDate(D.periodEnd(state.entryStart, state.cadence)) : D.monthLabel(state.entryStart)}</h2><p>Due ${D.longDate(D.dueDate(state.entryStart, state.cadence))} <span>·</span> ${existing ? 'Previously saved · edit to update' : 'Ready for your first entry'}</p></div>${retentionPanel()}${schedulingPanel()}<form id="entry-form" novalidate><div class="entry-fields">${metrics.map(m => entryField(m, existing?.values[m.id], existing)).join('') || '<div class="empty-state">No KPIs use this cadence for this role. Choose the other cadence or add one in Administration.</div>'}</div>${metrics.length ? `<label class="notes-label" for="notes">Context & notes <span>Optional · team-level information only</span></label><textarea id="notes" name="notes" rows="3" maxlength="2000" placeholder="What helped? What needs attention? Please keep client and caregiver names out of these notes.">${esc(existing?.notes)}</textarea><div class="save-footer"><div><span id="draft-state">${existing ? 'Saved report' : 'No changes yet'}</span><small>Blank = not reported. Enter 0 for a true zero.</small></div><button class="button primary" type="submit">${icon('check')}Save ${state.cadence === 'weekly' ? 'weekly' : 'monthly'} report</button></div><p id="entry-error" class="form-error" role="alert"></p>` : ''}</form></section><aside class="entry-aside"><div class="panel reporting-guide"><div class="guide-glyph">${icon('calendar')}</div><p class="eyebrow">A RHYTHM THAT WORKS</p><h3>Know your reporting dates.</h3><div class="guide-row"><span>01</span><div><strong>Weekly check-in</strong><p>Sunday through Saturday. Enter on the following Monday.</p></div></div><div class="guide-row"><span>02</span><div><strong>Monthly reflection</strong><p>Enter the prior calendar month on the first Monday of the new month.</p></div></div><div class="guide-note">${icon('clock')} All reporting uses Eastern Time.</div></div><div class="panel due-panel"><h3>Latest reports due</h3>${['weekly', 'monthly'].map(c => { const start = D.latestDue(c), record = entries[D.entryKey(role.id, c, start)], relevant = config.metrics.filter(m => m.active && m.roleId === role.id && m.cadence === c), filled = relevant.filter(m => D.numeric(m, record?.values[m.id]) != null).length; return `<button class="due-item" data-action="due" data-value="${c}" ${!relevant.length ? 'disabled' : ''}><div><strong>${c === 'weekly' ? 'Weekly' : 'Monthly'} <span>${filled}/${relevant.length}</span></strong><small>${c === 'weekly' ? D.shortDate(start) + ' – ' + D.shortDate(D.periodEnd(start, c)) : D.monthLabel(start)}</small></div><span class="due-state ${filled === relevant.length && relevant.length ? 'done' : ''}">${icon(filled === relevant.length && relevant.length ? 'check' : 'arrow')}</span></button>`; }).join('')}</div>${entryWeeklyAverages()}<p class="aside-note">Saving updates this role and period. Existing reports keep their original goal snapshots, even when you adjust future goals.</p></aside></div>`;
+  updateDynamicGoals();
   void loadRetentionDefaults();
+  void loadSchedulingDefaults();
 }
 function entryField(m, cell, existing) {
   const g = D.resolvedGoal(m, existing), rate = m.unit === 'percent';
@@ -713,7 +955,7 @@ function entryField(m, cell, existing) {
   if (m.kind === 'ratio') control = `<div class="ratio-inputs"><label>${esc(m.numeratorLabel || 'Total amount')}<input inputmode="decimal" type="number" min="0" max="10000000" step="${rate ? '1' : 'any'}" name="${m.id}__numerator" value="${cell?.numerator ?? ''}" placeholder="—"/></label><span class="ratio-slash">/</span><label>${esc(m.denominatorLabel || 'Number of observations')}<input inputmode="decimal" type="number" min="0" max="10000000" step="${rate ? '1' : 'any'}" name="${m.id}__denominator" value="${cell?.denominator ?? ''}" placeholder="—"/></label><output class="ratio-result" id="result-${m.id}">${D.format(D.numeric(m, cell), m.unit)}</output></div>`;
   else if (m.kind === 'sources') control = `<div class="source-rows" data-metric="${m.id}">${(cell?.sources?.length ? cell.sources : [{ name: '', count: '' }]).map(row => sourceRow(row)).join('')}</div><button type="button" class="text-button" data-action="add-source" data-value="${m.id}">${icon('plus')}Add recruitment channel</button>`;
   else control = `<div class="number-input"><input aria-label="${esc(m.name)}" inputmode="decimal" type="number" min="0" max="10000000" step="${m.unit === 'count' ? '1' : 'any'}" name="${m.id}__value" value="${cell?.value ?? ''}" placeholder="—"/><span>${m.unit === 'hours' ? 'hours' : m.unit === 'days' ? 'days' : 'total'}</span></div>`;
-  return `<div class="entry-field" data-kpi="${m.id}"><div class="field-heading"><label>${esc(m.name)}</label><span class="field-goal">${m.goal.dynamic ? 'Max: ' : 'Goal: '}${D.goalLabel(m.goal.dynamic ? m.goal : g, m.unit)}</span></div>${m.description ? `<p class="field-description">${esc(m.description)}</p>` : ''}${control}${isRetentionMetric(m) ? `<div class="retention-info" id="retention-info-${m.id}"></div>` : ''}${m.roleId === 'recruiting' && Object.values(D.hiringFieldIds(m.cadence)).includes(m.id) ? `<div class="retention-info" id="hiring-info-${m.id}"></div>` : ''}</div>`;
+  return `<div class="entry-field" data-kpi="${m.id}"><div class="field-heading"><label>${esc(m.name)}</label><span class="field-goal" id="field-goal-${m.id}">${m.goal.dynamic === 'billable' ? 'Max: ' : 'Goal: '}${D.goalLabel(m.goal.dynamic ? m.goal : g, m.unit)}</span></div>${m.description ? `<p class="field-description">${esc(m.description)}</p>` : ''}${control}${isTimeToHireMetric(m) || (m.roleId === 'scheduling' && m.cadence === 'weekly' && D.SCHEDULING_IDS.includes(m.id)) ? `<div class="retention-info" id="calculated-info-${m.id}"></div>` : ''}${isRetentionMetric(m) ? `<div class="retention-info" id="retention-info-${m.id}"></div>` : ''}${m.roleId === 'recruiting' && Object.values(D.hiringFieldIds(m.cadence)).includes(m.id) ? `<div class="retention-info" id="hiring-info-${m.id}"></div>` : ''}</div>`;
 }
 function sourceRow(row) { return `<div class="source-row"><input type="text" maxlength="${D.MAX_SOURCE_NAME_LENGTH}" aria-label="Recruitment channel" placeholder="e.g. Indeed, Employee referral" data-source="name" value="${esc(row.name)}"/><input type="number" inputmode="numeric" min="0" max="10000000" step="1" aria-label="Hires from this channel" placeholder="Hires" data-source="count" value="${esc(row.count)}"/><button type="button" class="icon-button" data-action="remove-source" aria-label="Remove channel">${icon('close')}</button></div>`; }
 function markDirty() { state.dirty = true; const el = $('#draft-state'); if (el) { el.textContent = 'Unsaved changes'; el.classList.add('unsaved'); } }
@@ -748,7 +990,7 @@ async function saveEntry(form) {
       if ((current.entries[key]?.revision ?? null) !== (old?.revision ?? null)) throw Error('This demo report changed in another tab. Copy your draft, then refresh.');
       const goals = { ...(old?.goals ?? {}) };
       for (const m of current.config.metrics.filter(m => m.roleId === entry.roleId && m.cadence === entry.cadence)) if (!(m.id in goals)) goals[m.id] = structuredClone(m.goal);
-      saved = { ...entry, goals, updatedAt: new Date().toISOString(), revision: crypto.randomUUID(), retentionSources: D.retentionSources(entry.values, retentionCache.get(recruitingMemoKey())) };
+      saved = { ...entry, goals, updatedAt: new Date().toISOString(), revision: crypto.randomUUID(), retentionSources: entry.roleId === 'scheduling' ? D.schedulingSources(entry.values, schedulingCache.get('demo/' + entry.start)) : D.retentionSources(entry.values, retentionCache.get(recruitingMemoKey())) };
       current.entries[key] = saved; demoWrite(current); state.data = current;
     } else saved = (await api('entry', 'PUT', { entry, revision: old?.revision ?? null, configRevision: state.data.configRevision })).entry;
     state.data.entries[key] = saved; state.dirty = false; entryView(); toast('Report saved. Your dashboard is up to date.');
@@ -756,7 +998,7 @@ async function saveEntry(form) {
 }
 function integrationPanel() {
   const configured = state.demo || state.data.integrations?.axisCareRetention;
-  return `<section class="panel integration-panel">${icon('refresh')}<div><h3>AxisCare recruiting calculations</h3><p>${state.demo ? 'The demo calculates retention from fictional hire and termination records.' : configured ? 'The server connection is configured. Open a weekly Recruiting report for hires and referral sources, or a monthly report for hiring and retention defaults.' : 'Connect your agency using server-only Netlify variables: <code>AXISCARE_SITE_NUMBER</code> and <code>AXISCARE_API_TOKEN</code>, with Caregivers Read permission. Redeploy after setting them.'}</p><p>Includes weekly and monthly hires and their referral sources, plus monthly workforce retention and 30-, 60-, 90-, 180-day and one-year milestones. Inactive status is ignored. Saved reports stay unchanged until you review and save an update.</p></div><span class="badge ${configured ? 'green' : 'amber'}">${state.demo ? 'Sample records' : configured ? 'Configured' : 'Not connected'}</span></section>`;
+  return `<section class="panel integration-panel">${icon('refresh')}<div><h3>AxisCare recruiting calculations</h3><p>${state.demo ? 'The demo calculates retention from fictional hire and termination records.' : configured ? 'The server connection is configured. Open a weekly Recruiting report for hires and referral sources, or a monthly report for hiring and retention defaults.' : 'Connect your agency using server-only Netlify variables: <code>AXISCARE_SITE_NUMBER</code> and <code>AXISCARE_API_TOKEN</code>, with Caregivers Read permission. Redeploy after setting them.'}</p><p>Includes weekly and monthly interview-to-start averages, hires and referral sources, plus monthly workforce retention and 30-, 60-, 90-, 180-day and one-year milestones. Inactive status is ignored. Weekly Scheduling defaults use Visits Read and Schedules Read permissions for scheduled hours and unique people counts. Saved reports stay unchanged until you review and save an update.</p></div><span class="badge ${configured ? 'green' : 'amber'}">${state.demo ? 'Sample records' : configured ? 'Configured' : 'Not connected'}</span></section>`;
 }
 function adminView() {
   const { config, entries } = state.data;
@@ -774,9 +1016,9 @@ const formatPresets = {
 function editMetric(id = null) {
   const m = id ? state.data.config.metrics.find(m => m.id === id) : { id: 'kpi-' + crypto.randomUUID().slice(0, 12), roleId: 'marketing', name: '', cadence: 'weekly', kind: 'number', unit: 'count', aggregation: 'sum', active: true, goal: { min: null, max: null }, description: '' };
   state.editor = { metric: structuredClone(m), isNew: !id };
-  const targetType = m.goal.dynamic ? 'dynamic' : m.goal.stretch != null ? 'stretch' : m.goal.min != null && m.goal.max != null ? 'range' : m.goal.min != null ? 'min' : m.goal.max != null ? 'max' : 'none';
+  const targetType = m.goal.dynamic === 'census' ? 'census-match' : m.goal.dynamic ? 'dynamic' : m.goal.stretch != null ? 'stretch' : m.goal.min != null && m.goal.max != null ? 'range' : m.goal.min != null ? 'min' : m.goal.max != null ? 'max' : 'none';
   const chosenFormat = Object.entries(formatPresets).find(([, f]) => f.kind === m.kind && f.unit === m.unit && f.aggregation === m.aggregation)?.[0] || 'count';
-  openModal(`<p class="eyebrow">${id ? 'REFINE YOUR SCORECARD' : 'MAKE PROGRESS VISIBLE'}</p><h2 id="modal-title">${id ? 'Edit KPI & goal' : 'Add a KPI'}</h2><form id="metric-form"><label>KPI name<input name="name" value="${esc(m.name)}" required maxlength="100" placeholder="What will you measure?"/></label><div class="form-grid"><label>Role<select name="roleId" ${id ? 'disabled' : ''}>${state.data.config.roles.map(r => `<option value="${r.id}" ${m.roleId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label><label>Reporting cadence<select name="cadence" ${id ? 'disabled' : ''}><option value="weekly" ${m.cadence === 'weekly' ? 'selected' : ''}>Weekly</option><option value="monthly" ${m.cadence === 'monthly' ? 'selected' : ''}>Monthly</option></select></label></div><div class="form-grid"><label>Value format<select name="format" ${id ? 'disabled' : ''}>${[['count', 'Count · sum'], ['hours', 'Hours · sum'], ['percentage', 'Percentage · numerator / denominator'], ['days', 'Time to hire · days / hires'], ['contacts', 'Contacts · contacts / days'], ['snapshot', 'Count · latest snapshot'], ['sources', 'Recruitment channels · hires']].map(([value, label]) => `<option value="${value}" ${chosenFormat === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label><label>Dashboard rollup<select name="rollup" ${id ? 'disabled' : ''}><option value="">Selected date range</option><option value="quarter" ${m.rollup === 'quarter' ? 'selected' : ''}>Quarter to date · monthly totals</option><option value="year" ${m.rollup === 'year' ? 'selected' : ''}>Year to date · monthly totals</option></select></label></div><label>Goal type<select name="targetType" id="target-type">${[['none', 'No goal yet'], ['min', 'At least (minimum)'], ['max', 'At most (maximum)'], ['range', 'Within a range'], ['stretch', 'Minimum with a stretch goal'], ...(m.goal.dynamic ? [['dynamic', 'Billable hours minus offset']] : [])].map(([v, text]) => `<option value="${v}" ${targetType === v ? 'selected' : ''}>${text}</option>`).join('')}</select></label><div id="goal-fields" class="form-grid"><label id="min-label">Minimum<input name="min" type="number" min="0" step="any" value="${m.goal.min ?? ''}"/></label><label id="max-label"><span id="max-title">Maximum</span><input name="max" type="number" min="0" step="any" value="${m.goal.stretch ?? m.goal.max ?? ''}"/></label><label id="offset-label">Hours below billable<input name="offset" type="number" min="0" step="any" value="${m.goal.offset ?? 160}"/></label></div><label class="checkbox-label" id="strict-label"><input name="strict" type="checkbox" ${m.goal.strict ? 'checked' : ''}/>Maximum is exclusive (strictly less than)</label><label>Help text<textarea name="description" rows="3" maxlength="600" placeholder="How should your team count this KPI?">${esc(m.description)}</textarea></label><p class="form-error" id="metric-error" role="alert"></p><div class="modal-actions"><button class="button outline" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">${icon('check')}Save KPI</button></div></form>`);
+  openModal(`<p class="eyebrow">${id ? 'REFINE YOUR SCORECARD' : 'MAKE PROGRESS VISIBLE'}</p><h2 id="modal-title">${id ? 'Edit KPI & goal' : 'Add a KPI'}</h2><form id="metric-form"><label>KPI name<input name="name" value="${esc(m.name)}" required maxlength="100" placeholder="What will you measure?"/></label><div class="form-grid"><label>Role<select name="roleId" ${id ? 'disabled' : ''}>${state.data.config.roles.map(r => `<option value="${r.id}" ${m.roleId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label><label>Reporting cadence<select name="cadence" ${id ? 'disabled' : ''}><option value="weekly" ${m.cadence === 'weekly' ? 'selected' : ''}>Weekly</option><option value="monthly" ${m.cadence === 'monthly' ? 'selected' : ''}>Monthly</option></select></label></div><div class="form-grid"><label>Value format<select name="format" ${id ? 'disabled' : ''}>${[['count', 'Count · sum'], ['hours', 'Hours · sum'], ['percentage', 'Percentage · numerator / denominator'], ['days', 'Time to hire · days / hires'], ['contacts', 'Contacts · contacts / days'], ['snapshot', 'Count · latest snapshot'], ['sources', 'Recruitment channels · hires']].map(([value, label]) => `<option value="${value}" ${chosenFormat === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label><label>Dashboard rollup<select name="rollup" ${id ? 'disabled' : ''}><option value="">Selected date range</option><option value="quarter" ${m.rollup === 'quarter' ? 'selected' : ''}>Quarter to date · monthly totals</option><option value="year" ${m.rollup === 'year' ? 'selected' : ''}>Year to date · monthly totals</option></select></label></div><label>Goal type<select name="targetType" id="target-type">${[['none', 'No goal yet'], ['min', 'At least (minimum)'], ['max', 'At most (maximum)'], ['range', 'Within a range'], ['stretch', 'Minimum with a stretch goal'], ...(m.id === 'active-caregivers' ? [['census-match', 'Equal same-week active client census']] : m.goal.dynamic ? [['dynamic', 'Billable hours minus offset']] : [])].map(([v, text]) => `<option value="${v}" ${targetType === v ? 'selected' : ''}>${text}</option>`).join('')}</select></label><div id="goal-fields" class="form-grid"><label id="min-label">Minimum<input name="min" type="number" min="0" step="any" value="${m.goal.min ?? ''}"/></label><label id="max-label"><span id="max-title">Maximum</span><input name="max" type="number" min="0" step="any" value="${m.goal.stretch ?? m.goal.max ?? ''}"/></label><label id="offset-label">Hours below billable<input name="offset" type="number" min="0" step="any" value="${m.goal.offset ?? 160}"/></label></div><label class="checkbox-label" id="strict-label"><input name="strict" type="checkbox" ${m.goal.strict ? 'checked' : ''}/>Maximum is exclusive (strictly less than)</label><label>Help text<textarea name="description" rows="3" maxlength="600" placeholder="How should your team count this KPI?">${esc(m.description)}</textarea></label><p class="form-error" id="metric-error" role="alert"></p><div class="modal-actions"><button class="button outline" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">${icon('check')}Save KPI</button></div></form>`);
   // openModal does not change editor; immutable measurement fields preserve history.
   goalFields();
 }
@@ -812,6 +1054,7 @@ async function saveMetric(form) {
     if (target === 'stretch') m.goal.stretch = Number(f.max.value);
     if (['max', 'range'].includes(target)) m.goal.strict = f.strict.checked;
     if (target === 'dynamic') Object.assign(m.goal, { dynamic: 'billable', offset: Number(f.offset.value) });
+    if (target === 'census-match') Object.assign(m.goal, { dynamic: 'census', comparison: 'equal' });
     const config = structuredClone(state.data.config), index = config.metrics.findIndex(x => x.id === m.id);
     if (index >= 0) config.metrics[index] = m; else config.metrics.push(m);
     await persistConfig(config); closeModal(); adminView(); toast('KPI settings saved. Existing reports keep their original goals.');
@@ -840,6 +1083,13 @@ document.addEventListener('click', async event => {
     if (action === 'entry-role') { if (!safeNavigate()) return; state.dirty = false; state.entryRole = value; entryView(); }
     if (action === 'cadence' || action === 'due') { if (!safeNavigate()) return; state.dirty = false; state.cadence = value; state.entryStart = D.latestDue(value); entryView(); }
     if (action === 'refresh-hiring-sources') await loadDashboardSources({ refresh: true });
+    if (action === 'refresh-scheduling') await loadSchedulingDefaults({ refresh: true });
+    if (action === 'use-calculated') {
+      const m = state.data.config.metrics.find(m => m.active && m.id === value && m.roleId === state.entryRole && m.cadence === state.cadence);
+      const defaults = m?.roleId === 'scheduling' ? schedulingCache.get(`${state.demo ? 'demo' : 'live'}/${state.entryStart}`) : retentionCache.get(recruitingMemoKey());
+      const calculation = m && isTimeToHireMetric(m) ? defaults?.timeToHire : defaults?.metrics?.[value];
+      if (m && applyCalculatedField(m, calculation, defaults, true)) { updateDynamicGoals(); markDirty(); }
+    }
     if (action === 'refresh-retention') await loadRetentionDefaults({ refresh: true });
     if (action === 'use-hiring') {
       const defaults = retentionCache.get(recruitingMemoKey());
@@ -860,7 +1110,7 @@ document.addEventListener('click', async event => {
     if (action === 'add-source') { const container = $('.source-rows[data-metric="' + value + '"]'); if ($$('.source-row', container).length >= D.MAX_SOURCE_CHANNELS) throw Error(`Use at most ${D.MAX_SOURCE_CHANNELS} source channels.`); container.insertAdjacentHTML('beforeend', sourceRow({ name: '', count: '' })); retentionTouched.add(value); if (value === D.hiringFieldIds(state.cadence).sources) sourceEntryState.reportedEmpty = false; markDirty(); hiringHint(retentionCache.get(recruitingMemoKey())); }
     if (action === 'remove-source') { const id = button.closest('[data-kpi]')?.dataset.kpi; button.closest('.source-row').remove(); if (id) retentionTouched.add(id); if (id === D.hiringFieldIds(state.cadence).sources) sourceEntryState.reportedEmpty = false; markDirty(); hiringHint(retentionCache.get(recruitingMemoKey())); }
     if (action === 'reload') { if (!safeNavigate()) return; await load(); toast('Workspace refreshed.'); }
-    if (action === 'logout') { if (!safeNavigate()) return; await api('session', 'DELETE'); state.dirty = false; state.data = null; retentionCache.clear(); hiringRangeCache.clear(); gate({}); }
+    if (action === 'logout') { if (!safeNavigate()) return; await api('session', 'DELETE'); state.dirty = false; state.data = null; retentionCache.clear(); schedulingCache.clear(); hiringRangeCache.clear(); gate({}); }
     if (action === 'demo') { state.demo = true; history.replaceState(null, '', '/?demo=1'); await load(); }
     if (action === 'live') { if (!safeNavigate()) return; state.demo = false; state.dirty = false; history.replaceState(null, '', '/'); await load(); }
     if (action === 'csv') csvExport();
@@ -900,6 +1150,12 @@ document.addEventListener('input', event => {
   const field = event.target.closest('[data-kpi]'), m = state.data.config.metrics.find(m => m.id === field?.dataset.kpi);
   if (m && isRetentionMetric(m)) { retentionTouched.add(m.id); retentionHint(m.id, retentionCache.get(recruitingMemoKey())); }
   if (m && Object.values(D.hiringFieldIds(state.cadence)).includes(m.id)) { retentionTouched.add(m.id); if (m.id === D.hiringFieldIds(state.cadence).sources) sourceEntryState.reportedEmpty = false; hiringHint(retentionCache.get(recruitingMemoKey())); }
+  if (m && (isTimeToHireMetric(m) || (m.roleId === 'scheduling' && D.SCHEDULING_IDS.includes(m.id)))) {
+    retentionTouched.add(m.id);
+    const defaults = m.roleId === 'scheduling' ? schedulingCache.get(`${state.demo ? 'demo' : 'live'}/${state.entryStart}`) : retentionCache.get(recruitingMemoKey());
+    calculatedFieldHint(m, isTimeToHireMetric(m) ? defaults?.timeToHire : defaults?.metrics?.[m.id], defaults);
+    updateDynamicGoals();
+  }
   if (m?.kind === 'ratio') { const form = $('#entry-form'); const n = form.elements.namedItem(m.id + '__numerator').value, d = form.elements.namedItem(m.id + '__denominator').value; $('#result-' + m.id).textContent = n === '' || d === '' ? '—' : D.format(D.numeric(m, { numerator: Number(n), denominator: Number(d) }), m.unit); }
 });
 document.addEventListener('keydown', event => {

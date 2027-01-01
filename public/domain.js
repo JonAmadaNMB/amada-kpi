@@ -57,6 +57,14 @@ export const RETENTION_IDS = ['monthly-retention', 'retention-30', 'retention-60
 export const MAX_SOURCE_CHANNELS = 200;
 export const MAX_SOURCE_NAME_LENGTH = 200;
 export const hiringFieldIds = cadence => cadence === 'weekly' ? { hired: 'hired-weekly', sources: 'sources-weekly' } : { hired: 'hired', sources: 'sources' };
+export const timeToHireId = cadence => cadence === 'weekly' ? 'time-to-hire-weekly' : 'time-to-hire';
+export const SCHEDULING_IDS = ['billable', 'payroll', 'census', 'active-caregivers'];
+export function timeToHireMetric(cadence = 'monthly') {
+  return metric(timeToHireId(cadence), 'recruiting', `Average time to hire${cadence === 'weekly' ? ' · weekly' : ''}`, cadence, 'days', goal(null, 10), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total calendar days from interview to start', denominatorLabel: 'Caregivers hired in this period', description: 'For caregivers whose hire date falls in this report period, average start date minus interview date. Counts include later departures. Missing or invalid dates require review before applying the default.' });
+}
+export function activeCaregiversMetric() {
+  return metric('active-caregivers', 'scheduling', 'Active caregivers · scheduled', 'weekly', 'count', goal(null, null, { dynamic: 'census', comparison: 'equal' }), { aggregation: 'latest', description: 'Unique caregivers assigned to non-removed visits overlapping this Sunday–Saturday week. Goal equals this same week’s active client census. Current Active/Inactive status is not used.' });
+}
 export function weeklyHiringMetrics() {
   return [
     metric('hired-weekly', 'recruiting', 'Caregivers hired · weekly', 'weekly', 'count', goal(), { description: 'AxisCare hire dates from Sunday through Saturday, including caregivers who later left. The monthly hiring goal remains separate.' }),
@@ -70,24 +78,30 @@ export function upgradeConfig(input) {
   const config = structuredClone(input);
   if (!config.metrics.some(m => m.id === 'monthly-retention')) config.metrics.push(monthlyRetentionMetric());
   for (const m of weeklyHiringMetrics()) if (!config.metrics.some(existing => existing.id === m.id)) config.metrics.push(m);
+  for (const m of [timeToHireMetric('weekly'), activeCaregiversMetric()]) if (!config.metrics.some(existing => existing.id === m.id)) config.metrics.push(m);
+  const timeToHire = config.metrics.find(m => m.id === 'time-to-hire');
+  if (timeToHire && !timeToHire.description) Object.assign(timeToHire, { description: timeToHireMetric().description, numeratorLabel: timeToHireMetric().numeratorLabel });
+  const census = config.metrics.find(m => m.id === 'census');
+  if (census?.description === 'Snapshot at the end of the week. The dashboard shows the latest snapshot, never a sum.') census.description = 'Unique clients with non-removed scheduled visits overlapping this reporting week. Dashboard shows the latest reported week; weekly averages are shown separately.';
   for (const m of config.metrics) if (RETENTION_IDS.includes(m.id)) {
     if (m.numeratorLabel === 'Caregivers still active at milestone') m.numeratorLabel = 'Caregivers retained through the milestone';
     if (m.description === 'Only include hires who have reached this milestone. Use a new eligible cohort each month; do not repeatedly count the same hires.') m.description = 'Hires whose milestone falls in this reporting month. Formal termination dates determine retention; inactive status does not reduce it.';
   }
-  config.version = Math.max(3, config.version || 1);
+  config.version = Math.max(4, config.version || 1);
   return config;
 }
 export function defaultConfig() {
-  return { version: 3, roles: structuredClone(ROLES), metrics: [
+  return { version: 4, roles: structuredClone(ROLES), metrics: [
     metric('contacts', 'marketing', 'Contacts per day', 'weekly', 'contacts/day', goal(10, null, { stretch: 15 }), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total contacts', denominatorLabel: 'Working days', description: 'Average contacts per working day. Enter total contacts and days worked. 10 is the minimum; 15 is a stretch goal, so exceeding 15 still meets the goal.' }),
     metric('referrals', 'marketing', 'Referrals', 'weekly', 'count', goal(4)),
     metric('marketing-conversion', 'marketing', 'Assessment-to-sale conversion', 'weekly', 'percent', goal(75), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Assessments converted to sales', denominatorLabel: 'Assessments in the same cohort', description: 'Use the same assessment cohort in both counts. A zero denominator is not a 0% result.' }),
     metric('new-clients', 'marketing', 'New clients', 'weekly', 'count', goal(3)),
     metric('condition-hours', 'marketing', 'Hours added · condition changes', 'monthly', 'hours', goal(), { description: 'Additional hours for existing clients following a condition change.' }),
-    metric('billable', 'scheduling', 'Billable hours', 'weekly', 'hours', goal(1000)),
+    metric('billable', 'scheduling', 'Billable hours', 'weekly', 'hours', goal(1000), { description: 'Scheduled visit hours eligible for billing, including open visits. Uses scheduled times and the linked schedule’s do-not-bill setting. Review adjustments before saving.' }),
     metric('payroll', 'scheduling', 'Payroll hours', 'weekly', 'hours', goal(null, null, { dynamic: 'billable', offset: 160 }), { description: 'Maximum = billable hours in this same week minus 160, with a floor of zero.' }),
     metric('terminations', 'scheduling', 'Caregiver terminations', 'weekly', 'count', goal()),
-    metric('census', 'scheduling', 'Active client census', 'weekly', 'count', goal(), { aggregation: 'latest', description: 'Snapshot at the end of the week. The dashboard shows the latest snapshot, never a sum.' }),
+    metric('census', 'scheduling', 'Active client census', 'weekly', 'count', goal(), { aggregation: 'latest', description: 'Unique clients with non-removed scheduled visits overlapping this reporting week. Dashboard shows the latest reported week; weekly averages are shown separately.' }),
+    activeCaregiversMetric(),
     metric('missed', 'scheduling', 'Missed shift hours', 'weekly', 'hours', goal()),
     metric('overtime', 'scheduling', 'Unbillable overtime', 'weekly', 'hours', goal(null, 40, { strict: true })),
     metric('call-cycle', 'care', 'Client call cycle', 'weekly', 'count', goal(30)),
@@ -98,11 +112,12 @@ export function defaultConfig() {
     metric('care-hours', 'care', 'Hours added', 'weekly', 'hours', goal()),
     metric('hired', 'recruiting', 'Caregivers hired', 'monthly', 'count', goal(16)),
     ...weeklyHiringMetrics(),
+    timeToHireMetric('weekly'),
     monthlyRetentionMetric(),
     ...[['30', 50], ['60', 45], ['90', 20], ['180', 15], ['365', 13]].map(([days, target]) => metric(`retention-${days}`, 'recruiting', days === '90' ? '90-day retention' : days === '180' ? '180-day retention' : days === '365' ? '1-year retention' : `${days}-day retention`, 'monthly', 'percent', goal(target), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Caregivers retained through the milestone', denominatorLabel: 'Hires eligible for this milestone', description: 'Hires whose milestone falls in this reporting month. Formal termination dates determine retention; inactive status does not reduce it.' })),
     metric('sources', 'recruiting', 'Source of hire', 'monthly', 'count', goal(), { kind: 'sources', description: 'AxisCare referral sources for caregivers hired during this month, including later departures. Counts by source reconcile to total hires. Missing sources appear as Not recorded. Conversion or ROI also needs applicant and cost data.' }),
     metric('engagement', 'recruiting', 'Contacts & engagement', 'weekly', 'count', goal(30), { description: 'Weekly by default; adjust the cadence in Administration if needed.' }),
-    metric('time-to-hire', 'recruiting', 'Average time to hire', 'monthly', 'days', goal(null, 10), { kind: 'ratio', aggregation: 'average', numeratorLabel: 'Total days to hire across hires', denominatorLabel: 'Number of completed hires' }),
+    timeToHireMetric(),
     metric('placement', 'recruiting', 'Placement after orientation', 'monthly', 'percent', goal(98), { kind: 'ratio', aggregation: 'rate', numeratorLabel: 'Caregivers placed with a client', denominatorLabel: 'Caregivers completing orientation' }),
     metric('recognition', 'recruiting', 'Recognition participation', 'monthly', 'count', goal()),
     metric('awards', 'recruiting', 'National Caregiver Award nominations', 'monthly', 'count', goal(5), { rollup: 'year', description: 'Enter this month’s nominations. The dashboard totals the calendar year through the selected end date, against the annual goal of 5.' }),
@@ -119,7 +134,11 @@ export function numeric(metric, cell) {
 }
 export function resolvedGoal(m, entry) {
   const g = entry?.goals?.[m.id] ?? m.goal;
-  if (g.dynamic) { const value = entry?.values?.[g.dynamic]?.value; return { ...g, max: typeof value === 'number' ? Math.max(0, value - g.offset) : null }; }
+  if (g.dynamic) {
+    const value = entry?.values?.[g.dynamic]?.value;
+    if (g.dynamic === 'census') return { ...g, min: typeof value === 'number' ? value : null, max: typeof value === 'number' ? value : null };
+    return { ...g, max: typeof value === 'number' ? Math.max(0, value - g.offset) : null };
+  }
   return g;
 }
 export function status(value, g) {
@@ -135,6 +154,7 @@ export function format(value, unit = 'count') {
   return n + (unit === 'percent' ? '%' : '');
 }
 export function goalLabel(g, unit = 'count') {
+  if (g.dynamic === 'census') return g.min == null ? 'Equal active client census' : `Equal ${format(g.min)} clients`;
   if (g.dynamic) return `Billable − ${g.offset}h`;
   if (g.stretch != null) return `${format(g.min, unit)}–${format(g.stretch, unit)}`;
   if (g.min != null && g.max != null) return `${format(g.min, unit)}–${format(g.max, unit)}`;
@@ -167,9 +187,10 @@ export function summary(m, entries, range) {
     delete g.dynamic;
   }
   const variableGoals = valid.some(p => p.goal.min !== lastGoal.min || p.goal.max !== lastGoal.max || p.goal.strict !== lastGoal.strict);
-  const resultStatus = variableGoals && !sumGoal && !m.rollup ? 'tracking' : status(value, g);
+  const resultStatus = variableGoals && !sumGoal && !m.rollup && m.aggregation !== 'latest' ? 'tracking' : status(value, g);
   const reported = points.filter(p => p.cell && (p.value != null || (m.kind === 'ratio' && p.cell.numerator === 0 && p.cell.denominator === 0))).length;
-  return { value, goal: g, state: resultStatus, points, reported, expected: expected.length, effective, variableGoals };
+  const weeklyAverage = m.cadence === 'weekly' && valid.length ? valid.reduce((n, p) => n + p.value, 0) / valid.length : null;
+  return { value, goal: g, state: resultStatus, points, reported, expected: expected.length, effective, variableGoals, weeklyAverage, averageWeeks: m.cadence === 'weekly' ? valid.length : 0 };
 }
 export function validCalendarDate(value) {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(date(value).getTime()) && iso(date(value)) === value;
@@ -274,10 +295,113 @@ export function calculateMonthlyHiring(caregivers, month) {
 export function calculateWeeklyHiringDefaults(caregivers, start) {
   if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
   const end = periodEnd(start, 'weekly');
-  return { payloadVersion: 1, cadence: 'weekly', start, end, method: 'hire-date-referrals-v1', metrics: {}, hiring: calculateHiring(caregivers, { start, end }) };
+  return { payloadVersion: 2, cadence: 'weekly', start, end, method: 'hire-date-referrals-v1', metrics: {}, hiring: calculateHiring(caregivers, { start, end }), timeToHire: calculateTimeToHire(caregivers, { start, end }) };
 }
 export function calculateRecruitingDefaults(caregivers, month) {
-  return { ...calculateMonthlyRetention(caregivers, month), payloadVersion: 2, hiring: calculateMonthlyHiring(caregivers, month) };
+  const start = month.length === 7 ? month + '-01' : month;
+  return { ...calculateMonthlyRetention(caregivers, month), payloadVersion: 3, hiring: calculateMonthlyHiring(caregivers, month), timeToHire: calculateTimeToHire(caregivers, { start, end: monthEnd(start) }) };
+}
+export function calculateTimeToHire(caregivers, range, asOf = today()) {
+  if (!validCalendarDate(range.start) || !validCalendarDate(range.end) || range.start > range.end) throw Error('Invalid time-to-hire range.');
+  const seen = new Map(), issues = { missingHireDates: 0, invalidHireDates: 0, conflictingRecords: 0, missingInterviewDates: 0, invalidInterviewDates: 0, missingStartDates: 0, invalidStartDates: 0, reversedDates: 0, futureStarts: 0 };
+  let numerator = 0, denominator = 0, eligible = 0;
+  for (const c of caregivers) {
+    const id = String(c.id ?? '');
+    if (!id) throw Error('Caregiver records need an ID.');
+    const signature = JSON.stringify([c.hireDate ?? null, c.interviewDate ?? null, c.startDate ?? null]);
+    if (seen.has(id)) { if (seen.get(id) !== signature) issues.conflictingRecords++; continue; }
+    seen.set(id, signature);
+    if (!c.hireDate) { issues.missingHireDates++; continue; }
+    if (!validCalendarDate(c.hireDate)) { issues.invalidHireDates++; continue; }
+    if (c.hireDate < range.start || c.hireDate > range.end) continue;
+    eligible++;
+    const before = Object.values(issues).reduce((n, value) => n + value, 0);
+    if (!c.interviewDate) issues.missingInterviewDates++; else if (!validCalendarDate(c.interviewDate)) issues.invalidInterviewDates++;
+    if (!c.startDate) issues.missingStartDates++; else if (!validCalendarDate(c.startDate)) issues.invalidStartDates++;
+    if (Object.values(issues).reduce((n, value) => n + value, 0) !== before) continue;
+    if (c.startDate < c.interviewDate) { issues.reversedDates++; continue; }
+    if (c.startDate > asOf) { issues.futureStarts++; continue; }
+    numerator += Math.round((date(c.startDate) - date(c.interviewDate)) / 86400000);
+    denominator++;
+  }
+  const reasons = [];
+  if (issues.missingHireDates || issues.invalidHireDates) reasons.push('Valid hire dates are needed to identify the complete reporting cohort.');
+  if (issues.conflictingRecords) reasons.push('Duplicate caregiver records have conflicting hiring dates.');
+  if (issues.missingInterviewDates || issues.invalidInterviewDates || issues.missingStartDates || issues.invalidStartDates) reasons.push('Some caregivers hired in this period need valid interview and start dates.');
+  if (issues.reversedDates) reasons.push('Some start dates precede the interview date.');
+  if (issues.futureStarts) reasons.push('Some caregivers in this hiring cohort have not reached their start date yet.');
+  return { numerator, denominator, average: denominator ? numerator / denominator : null, eligible, blocked: reasons.length > 0, reasons, issues, method: 'interview-to-start-hire-cohort-v1' };
+}
+
+// Resolve Eastern calendar boundaries without assuming a fixed UTC offset.
+const boundaryFormatters = new Map();
+export function zonedMidnight(day, timeZone = TZ) {
+  if (!validCalendarDate(day)) throw Error('Invalid calendar boundary.');
+  const parts = day.split('-').map(Number), target = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+  if (!boundaryFormatters.has(timeZone)) boundaryFormatters.set(timeZone, new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }));
+  const formatter = boundaryFormatters.get(timeZone);
+  let instant = target;
+  for (let n = 0; n < 4; n++) {
+    const p = Object.fromEntries(formatter.formatToParts(new Date(instant)).map(part => [part.type, part.value]));
+    const wall = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+    if (wall === target) return instant;
+    instant += target - wall;
+  }
+  throw Error('Calendar boundary could not be resolved.');
+}
+export function visitScheduleId(id) { return String(id).match(/(?:^|:)s=(\d+)(?=:|$)/)?.[1] ?? null; }
+function scheduledInstant(value) {
+  if (typeof value !== 'string' || !validCalendarDate(value.slice(0, 10)) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return NaN;
+  return Date.parse(value);
+}
+export function calculateSchedulingDefaults(visits, schedules, start, { scheduleError = '' } = {}) {
+  if (!validCalendarDate(start) || weekStart(start) !== start) throw Error('Weeks must start on Sunday.');
+  const end = periodEnd(start, 'weekly'), from = zonedMidnight(start), until = zonedMidnight(addDays(end, 1));
+  const scheduleMap = new Map(), conflictingSchedules = new Set(), seen = new Map(), clients = new Set(), caregivers = new Set();
+  const reasons = Object.fromEntries(SCHEDULING_IDS.map(id => [id, new Set()]));
+  const issue = (ids, message) => ids.forEach(id => reasons[id].add(message));
+  let billable = 0, payroll = 0, includedVisits = 0;
+  for (const s of schedules) {
+    const id = String(s.scheduleId);
+    if (scheduleMap.has(id) && JSON.stringify(scheduleMap.get(id)) !== JSON.stringify(s)) conflictingSchedules.add(id);
+    scheduleMap.set(id, s);
+  }
+  for (const v of visits) {
+    const id = String(v.id ?? ''), signature = JSON.stringify(v);
+    if (!id) { issue(SCHEDULING_IDS, 'A visit is missing its identifier.'); continue; }
+    if (seen.has(id)) { if (seen.get(id) !== signature) issue(SCHEDULING_IDS, 'Duplicate visits have conflicting schedule data.'); continue; }
+    seen.set(id, signature);
+    if (v.removed === true) continue;
+    const a = scheduledInstant(v.scheduledStartDate), b = scheduledInstant(v.scheduledEndDate);
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) { issue(SCHEDULING_IDS, 'Some visits need valid scheduled start and end times.'); continue; }
+    const overlap = Math.min(b, until) - Math.max(a, from);
+    if (overlap <= 0) continue;
+    includedVisits++;
+    if (v.clientId != null) clients.add(String(v.clientId)); else issue(['census'], 'Some scheduled visits are missing a client identifier.');
+    if (v.caregiverId != null) caregivers.add(String(v.caregiverId));
+    else if (v.caregiverId === undefined) issue(['active-caregivers', 'payroll'], 'Some visits have unknown caregiver assignments.');
+    const scheduleId = visitScheduleId(id), s = scheduleId == null ? null : scheduleMap.get(scheduleId);
+    if (!s || conflictingSchedules.has(scheduleId)) {
+      issue(['billable'], scheduleError || 'Billing flags could not be verified for every dated visit. Some historical schedules may no longer be exposed by AxisCare.');
+      if (v.caregiverId != null) issue(['payroll'], scheduleError || 'Payroll flags could not be verified for every assigned dated visit. Some historical schedules may no longer be exposed by AxisCare.');
+      continue;
+    }
+    const hourly = v.type === 'Hourly' && (!s.type || s.type === 'Hourly');
+    if (typeof s.doNotBill !== 'boolean') issue(['billable'], 'Some schedules do not expose a do-not-bill setting.');
+    else if (!s.doNotBill) {
+      if (!hourly) issue(['billable'], 'Daily or fixed-rate visits need manual review before they can be expressed as billable hours.');
+      else billable += overlap / 3600000;
+    }
+    if (v.caregiverId != null) {
+      if (typeof s.doNotPay !== 'boolean') issue(['payroll'], 'Some schedules do not expose a do-not-pay setting.');
+      else if (!s.doNotPay) {
+        if (!hourly) issue(['payroll'], 'Daily or fixed-rate visits need manual review before they can be expressed as payroll hours.');
+        else payroll += overlap / 3600000;
+      }
+    }
+  }
+  const values = { billable: Math.round(billable * 100) / 100, payroll: Math.round(payroll * 100) / 100, census: clients.size, 'active-caregivers': caregivers.size };
+  return { payloadVersion: 1, cadence: 'weekly', start, end, method: 'scheduled-visits-v1', includedVisits, metrics: Object.fromEntries(SCHEDULING_IDS.map(id => [id, { value: values[id], blocked: reasons[id].size > 0, reasons: [...reasons[id]], method: 'scheduled-visits-v1' }])) };
 }
 export function sourceOfHirePrefill(rows, touched, calculated, saved = false) {
   if (!calculated || calculated.blocked || touched || saved || rows.some(r => normalizeSourceName(r.name) !== '' || String(r.count ?? '') !== '')) return null;
@@ -301,7 +425,13 @@ export function retentionSources(values, defaults) {
     const matches = !hiring.blocked && (id === fields.hired ? values[id].value === hiring.totalHired : sourceListsMatch(values[id].sources, hiring.sources));
     result[id] = { source: matches ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: 'hire-date-referrals-v1' };
   }
+  const timeId = timeToHireId(defaults.cadence), time = defaults.timeToHire, cell = values[timeId];
+  if (cell && time) result[timeId] = { source: !time.blocked && cell.numerator === time.numerator && cell.denominator === time.denominator ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: time.method };
   return result;
+}
+export function schedulingSources(values, defaults) {
+  if (!defaults?.configured) return {};
+  return Object.fromEntries(SCHEDULING_IDS.filter(id => values[id] && defaults.metrics?.[id]).map(id => [id, { source: !defaults.metrics[id].blocked && values[id].value === defaults.metrics[id].value ? defaults.source : 'Manual entry', calculatedAt: defaults.calculatedAt, method: defaults.method }]));
 }
 export function demoCaregivers() {
   const rows = [];
@@ -309,9 +439,21 @@ export function demoCaregivers() {
     const hired = addDays(shiftMonth(today(), i), 1 + n);
     const tenure = [null, 20, 45, 70, 110, 190, 390, null][n % 8];
     const term = tenure == null ? null : addDays(hired, tenure);
-    rows.push({ id: `sample-${i}-${n}`, hireDate: hired, terminationDate: term && term <= today() ? term : null, status: { active: n % 3 !== 0, label: n % 3 === 0 ? 'Inactive' : 'Active' }, referredBy: n === 15 ? null : { type: 'Recruitment channel', name: ['Indeed', 'Employee referral', 'SC Works', 'Hiring event'][n % 4] } });
+    rows.push({ id: `sample-${i}-${n}`, hireDate: hired, interviewDate: addDays(hired, -(4 + n % 10)), startDate: addDays(hired, 2), terminationDate: term && term <= today() ? term : null, status: { active: n % 3 !== 0, label: n % 3 === 0 ? 'Inactive' : 'Active' }, referredBy: n === 15 ? null : { type: 'Recruitment channel', name: ['Indeed', 'Employee referral', 'SC Works', 'Hiring event'][n % 4] } });
   }
   return rows;
+}
+export function demoSchedulingDefaults(start) {
+  const visits = [], schedules = [], seed = Math.floor(date(start).getTime() / 604800000), clientCount = 28 + seed % 6, caregiverCount = 27 + seed % 7;
+  for (let day = 0; day < 7; day++) {
+    const base = zonedMidnight(addDays(start, day));
+    for (let n = 0; n < 16; n++) {
+      const scheduleId = n + 1, instant = base + (6 + n % 3) * 3600000;
+      if (day === 0) schedules.push({ scheduleId, type: 'Hourly', doNotBill: n === 15, doNotPay: n === 14 });
+      visits.push({ id: 's=' + scheduleId + ':d=' + addDays(start, day), clientId: 1 + (day * 16 + n) % clientCount, caregiverId: n === 0 ? null : 1 + (day * 16 + n) % caregiverCount, scheduledStartDate: new Date(instant).toISOString(), scheduledEndDate: new Date(instant + 8 * 3600000).toISOString(), type: 'Hourly', removed: false });
+    }
+  }
+  return calculateSchedulingDefaults(visits, schedules, start);
 }
 export function validateConfig(config, previous = null) {
   if (!config || !Array.isArray(config.roles) || !Array.isArray(config.metrics) || config.metrics.length > 100 || config.roles.length !== 4) throw Error('Invalid configuration. Keep the four roles and at most 100 KPIs.');
@@ -332,7 +474,11 @@ export function validateConfig(config, previous = null) {
     if (g.min != null && g.max != null && g.min > g.max) throw Error('Minimum goal cannot exceed the maximum.');
     if (g.stretch != null && (typeof g.stretch !== 'number' || !Number.isFinite(g.stretch) || g.min == null || g.stretch < g.min || g.max != null)) throw Error('A stretch goal must be at least the minimum, with no maximum limit.');
     if (m.unit === 'percent' && [g.min, g.max, g.stretch].some(v => v > 100)) throw Error('Percentage goals cannot exceed 100.');
-    if (g.dynamic && (g.dynamic !== 'billable' || !Number.isFinite(g.offset) || g.offset < 0 || m.roleId !== 'scheduling' || m.cadence !== 'weekly')) throw Error('Invalid payroll goal.');
+    if (g.dynamic) {
+      const payroll = g.dynamic === 'billable' && Number.isFinite(g.offset) && g.offset >= 0 && m.roleId === 'scheduling' && m.cadence === 'weekly';
+      const censusMatch = g.dynamic === 'census' && g.comparison === 'equal' && m.id === 'active-caregivers' && m.roleId === 'scheduling' && m.cadence === 'weekly' && m.kind === 'number' && m.aggregation === 'latest';
+      if (!payroll && !censusMatch) throw Error('Invalid dynamic KPI goal.');
+    }
     if (typeof m.description !== 'string' || m.description.length > 600) throw Error('Description must be 600 characters or fewer.');
     const old = previous?.metrics.find(x => x.id === m.id);
     if (old && ['roleId', 'cadence', 'kind', 'aggregation', 'unit', 'rollup'].some(k => old[k] !== m[k])) throw Error('For a different calculation or cadence, archive this KPI and create a new one. This preserves its history.');
@@ -396,11 +542,16 @@ export function buildDemo() {
       for (const [id, cell] of Object.entries(defaults.metrics)) values[id] = { numerator: cell.numerator, denominator: cell.denominator };
       values.hired = { value: defaults.hiring.totalHired };
       values.sources = { sources: defaults.hiring.sources };
+      values['time-to-hire'] = { numerator: defaults.timeToHire.numerator, denominator: defaults.timeToHire.denominator };
     }
     if (cadence === 'weekly' && role.id === 'recruiting') {
       const defaults = calculateWeeklyHiringDefaults(caregivers, start);
       values['hired-weekly'] = { value: defaults.hiring.totalHired };
       values['sources-weekly'] = { sources: defaults.hiring.sources };
+      values['time-to-hire-weekly'] = { numerator: defaults.timeToHire.numerator, denominator: defaults.timeToHire.denominator };
+    }
+    if (cadence === 'weekly' && role.id === 'scheduling') {
+      for (const [id, cell] of Object.entries(demoSchedulingDefaults(start).metrics)) values[id] = { value: cell.value };
     }
     if (Object.keys(values).length) entries[entryKey(role.id, cadence, start)] = { roleId: role.id, cadence, start, values, goals, notes: '', updatedAt: `${periodEnd(start, cadence)}T12:00:00Z`, revision: 'demo' };
   }

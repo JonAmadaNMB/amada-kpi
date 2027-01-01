@@ -51,7 +51,7 @@ test('monthly referral defaults use the same paginated roster and bypass the old
   await store.setJSON(retentionCacheKey(env, '2024-04'), { method: 'formal-termination-v1', calculatedAt: new Date().toISOString(), metrics: {} });
   const args = { store, env, month: '2024-04', fetchImpl: async () => { calls++; return calls === 1 ? response([{ ...row, hireDate: '2024-04-01' }], '/api/caregivers?startAfterId=1') : response([{ ...row, id: 2, hireDate: '2024-04-30', referredBy: null, status: { label: 'Terminated' }, terminationDate: '2024-05-01' }]); } };
   const result = await getRetentionDefaults(args);
-  assert.equal(calls, 2); assert.equal(result.payloadVersion, 2); assert.equal(result.hiring.totalHired, 2);
+  assert.equal(calls, 2); assert.equal(result.payloadVersion, 3); assert.equal(result.hiring.totalHired, 2);
   assert.deepEqual(result.hiring.sources, [{ name: 'Indeed', count: 1 }, { name: 'Not recorded', count: 1 }]);
   assert.equal((await getRetentionDefaults(args)).cached, true); assert.equal(calls, 2);
 });
@@ -79,7 +79,7 @@ test('weekly and selected-range hiring use separate aggregate caches and never p
   const ranged = await getHiringDefaults({ ...args, cadence: 'range', start: '2024-04-13', end: '2024-04-14' });
   assert.equal(ranged.hiring.totalHired, 2); assert.equal(calls, 3); assert.equal(store.records.size, 2);
   const serialized = JSON.stringify([...store.records]);
-  for (const sensitive of [row.firstName, env.AXISCARE_API_TOKEN, 'hireDate', 'caregivers']) assert.ok(!serialized.includes(sensitive));
+  for (const sensitive of [row.firstName, env.AXISCARE_API_TOKEN, 'hireDate', 'interviewDate', 'startDate', '"caregivers":[']) assert.ok(!serialized.includes(sensitive));
   await assert.rejects(getHiringDefaults({ ...args, start: '2024-04-08' }), /Sunday/);
   await assert.rejects(getHiringDefaults({ ...args, end: '2099-01-01' }), /valid hiring date range/);
   await assert.rejects(getHiringDefaults({ ...args, cadence: 'unknown' }), /valid hiring date range/);
@@ -99,4 +99,20 @@ test('hiring endpoints require shared access and weekly saves retain calculation
   assert.equal(saved.entry.retentionSources['sources-weekly'].source, 'AxisCare');
   const result = await handler(req('hiring', 'POST', { start: '2024-04-07', end: '2024-04-13', cadence: 'weekly' }, cookie));
   assert.equal(result.status, 200); assert.equal(calls, 2);
+});
+test('AxisCare interview/start dates reach weekly and monthly time-to-hire defaults and saved provenance', async () => {
+  const store = memoryStore();
+  const rows = [{ ...row, hireDate: '2024-04-07', interviewDate: '2024-04-01', startDate: '2024-04-09' }, { ...row, id: 2, hireDate: '2024-04-13', interviewDate: '2024-04-03', startDate: '2024-04-15' }];
+  const handler = createHandler({ getStore: () => store, env, fetchImpl: async () => response(rows) });
+  const req = (path, method = 'GET', body, cookie = '') => new Request('https://care.example/api/' + path, { method, headers: { Origin: 'https://care.example', 'Content-Type': 'application/json', Cookie: cookie }, body: body ? JSON.stringify(body) : undefined });
+  const cookie = (await handler(req('session', 'POST', { code: env.APP_ACCESS_CODE }))).headers.get('set-cookie').split(';')[0];
+  const weekly = await (await handler(req('hiring?cadence=weekly&start=2024-04-07&end=2024-04-13', 'GET', undefined, cookie))).json();
+  assert.equal(weekly.timeToHire.numerator, 20); assert.equal(weekly.timeToHire.denominator, 2); assert.equal(weekly.timeToHire.average, 10); assert.equal(weekly.timeToHire.blocked, false);
+  const monthly = await (await handler(req('retention?month=2024-04', 'GET', undefined, cookie))).json();
+  assert.equal(monthly.timeToHire.average, 10); assert.equal(monthly.payloadVersion, 3);
+  const entry = { roleId: 'recruiting', cadence: 'weekly', start: '2024-04-07', notes: '', values: { 'time-to-hire-weekly': { numerator: 20, denominator: 2 } } };
+  const saved = await (await handler(req('entry', 'PUT', { entry }, cookie))).json();
+  assert.equal(saved.entry.retentionSources['time-to-hire-weekly'].source, 'AxisCare'); assert.equal(saved.entry.goals['time-to-hire-weekly'].max, 10);
+  const serialized = JSON.stringify([...store.records]);
+  assert.ok(!serialized.includes('"interviewDate"')); assert.ok(!serialized.includes('"startDate"')); assert.ok(!serialized.includes(row.firstName));
 });

@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as D from '../public/domain.js';
+const hire = (id, hireDate, interviewDate, startDate, extra = {}) => ({ id, hireDate, interviewDate, startDate, ...extra });
+const schedule = (scheduleId, doNotBill = false, doNotPay = false, type = 'Hourly') => ({ scheduleId, doNotBill, doNotPay, type });
+const visit = (n, day = '2024-04-08', extra = {}) => ({ id: 's=' + n + ':d=' + day, clientId: n, caregiverId: n, scheduledStartDate: day + 'T09:00:00-04:00', scheduledEndDate: day + 'T17:00:00-04:00', type: 'Hourly', removed: false, ...extra });
+test('time to hire averages interview-to-start calendar days for the complete hire-date cohort', () => {
+  const rows = [hire(1, '2024-04-07', '2024-03-30', '2024-04-09', { terminationDate: '2024-04-10' }), hire(2, '2024-04-13', '2024-04-14', '2024-04-14', { status: { active: false } }), hire(3, '2024-04-06', null, null), hire(4, '2024-04-14', null, null)];
+  const result = D.calculateTimeToHire(rows, { start: '2024-04-07', end: '2024-04-13' }, '2024-05-01');
+  assert.equal(result.numerator, 10); assert.equal(result.denominator, 2); assert.equal(result.average, 5); assert.equal(result.blocked, false);
+  const leap = D.calculateTimeToHire([hire(1, '2024-03-01', '2024-02-28', '2024-03-01')], { start: '2024-03-01', end: '2024-03-31' });
+  assert.equal(leap.average, 2);
+});
+test('missing, reversed, future, and conflicting hiring dates withhold time defaults without blocking hire counts', () => {
+  const range = { start: '2024-04-01', end: '2024-04-30' };
+  for (const row of [hire(1, '2024-04-10', null, '2024-04-12'), hire(1, '2024-04-10', '2024-04-31', '2024-05-03'), hire(1, '2024-04-10', '2024-04-13', '2024-04-12'), hire(1, '2024-04-10', '2024-04-01', '2099-01-01')]) {
+    assert.equal(D.calculateTimeToHire([row], range).blocked, true);
+    assert.equal(D.calculateHiring([row], range).blocked, false);
+  }
+  const row = hire(1, '2024-04-10', '2024-04-01', '2024-04-12');
+  assert.equal(D.calculateTimeToHire([row, row], range).denominator, 1);
+  assert.equal(D.calculateTimeToHire([row, { ...row, startDate: '2024-04-13' }], range).blocked, true);
+});
+test('a zero-hire period yields N/A and time-to-hire rollups weight each caregiver equally', () => {
+  const empty = D.calculateTimeToHire([], { start: '2024-04-01', end: '2024-04-30' });
+  assert.equal(empty.average, null); assert.equal(empty.numerator, 0); assert.equal(empty.denominator, 0); assert.equal(empty.blocked, false);
+  const metric = D.defaultConfig().metrics.find(m => m.id === 'time-to-hire');
+  const entries = { 'recruiting/monthly/2024-03-01': { values: { 'time-to-hire': { numerator: 10, denominator: 1 } } }, 'recruiting/monthly/2024-04-01': { values: { 'time-to-hire': { numerator: 20, denominator: 4 } } } };
+  assert.equal(D.summary(metric, entries, { start: '2024-03-01', end: '2024-04-30' }).value, 6);
+});
+test('weekly averages include reported zeroes and exclude missing weeks; primary totals remain intact', () => {
+  const metric = D.defaultConfig().metrics.find(m => m.id === 'hired-weekly');
+  const entries = Object.fromEntries([['2024-04-07', 6], ['2024-04-14', 0], ['2024-04-28', 2]].map(([start, value]) => ['recruiting/weekly/' + start, { values: { 'hired-weekly': { value } } }]));
+  const result = D.summary(metric, entries, { start: '2024-04-01', end: '2024-05-04' });
+  assert.equal(result.value, 8); assert.equal(result.weeklyAverage, 8 / 3); assert.equal(result.averageWeeks, 3); assert.equal(result.reported, 3); assert.equal(result.expected, 5);
+  assert.equal(D.summary(metric, {}, { start: '2024-04-01', end: '2024-05-04' }).weeklyAverage, null);
+});
+test('active-caregiver goals match the same-week client census, including zero, and use the latest snapshot', () => {
+  const config = D.defaultConfig(), m = config.metrics.find(m => m.id === 'active-caregivers');
+  assert.doesNotThrow(() => D.validateConfig(config));
+  assert.deepEqual([D.resolvedGoal(m, { values: { census: { value: 0 } } }).min, D.resolvedGoal(m, { values: { census: { value: 0 } } }).max], [0, 0]);
+  assert.equal(D.status(2, D.resolvedGoal(m, { values: { census: { value: 2 } } })), 'on-track');
+  assert.equal(D.status(3, D.resolvedGoal(m, { values: { census: { value: 2 } } })), 'behind');
+  assert.equal(D.status(2, D.resolvedGoal(m, { values: {} })), 'tracking');
+  const entries = { 'scheduling/weekly/2024-04-07': { values: { census: { value: 20 }, 'active-caregivers': { value: 18 } } }, 'scheduling/weekly/2024-04-14': { values: { census: { value: 22 }, 'active-caregivers': { value: 22 } } } };
+  const result = D.summary(m, entries, { start: '2024-04-01', end: '2024-04-30' });
+  assert.equal(result.value, 22); assert.equal(result.weeklyAverage, 20); assert.equal(result.goal.min, 22); assert.equal(result.state, 'on-track');
+});
+test('configuration upgrades add operations KPIs once and preserve customized goals and archived metrics', () => {
+  const old = D.defaultConfig(); old.metrics = old.metrics.filter(m => !['active-caregivers', 'time-to-hire-weekly'].includes(m.id));
+  old.metrics.find(m => m.id === 'time-to-hire').goal.max = 7;
+  const upgraded = D.upgradeConfig(old);
+  assert.equal(upgraded.metrics.find(m => m.id === 'time-to-hire').goal.max, 7);
+  upgraded.metrics.find(m => m.id === 'active-caregivers').active = false;
+  assert.deepEqual(D.upgradeConfig(upgraded), upgraded);
+});
+test('scheduled hours respect billing/payroll flags, open visits, removed visits, and unique people', () => {
+  const visits = [visit(1), visit(2, '2024-04-08', { clientId: 1, caregiverId: 1 }), visit(3, '2024-04-08', { clientId: 2, caregiverId: null }), visit(4, '2024-04-08', { clientId: 3, caregiverId: 2 }), visit(5, '2024-04-08', { removed: true, clientId: 99, caregiverId: 99 })];
+  const result = D.calculateSchedulingDefaults([...visits, visits[0]], [schedule(1), schedule(2, true), schedule(3), schedule(4, true, true)], '2024-04-07');
+  assert.equal(result.metrics.billable.value, 16); assert.equal(result.metrics.payroll.value, 16);
+  assert.equal(result.metrics.census.value, 3); assert.equal(result.metrics['active-caregivers'].value, 2); assert.equal(result.includedVisits, 4);
+  assert.ok(Object.values(result.metrics).every(m => !m.blocked));
+});
+test('overnight scheduled hours are clipped to Sunday–Saturday Eastern boundaries', () => {
+  const visits = [visit(1, '2024-04-06', { scheduledStartDate: '2024-04-06T22:00:00-04:00', scheduledEndDate: '2024-04-07T02:00:00-04:00' }), visit(2, '2024-04-13', { scheduledStartDate: '2024-04-13T22:00:00-04:00', scheduledEndDate: '2024-04-14T02:00:00-04:00' }), visit(3, '2024-04-14')];
+  const result = D.calculateSchedulingDefaults(visits, [schedule(1), schedule(2), schedule(3)], '2024-04-07');
+  assert.equal(result.metrics.billable.value, 4); assert.equal(result.metrics.payroll.value, 4); assert.equal(result.metrics.census.value, 2);
+});
+test('Eastern week boundaries and overnight durations handle daylight-saving changes', () => {
+  assert.equal((D.zonedMidnight('2024-03-17') - D.zonedMidnight('2024-03-10')) / 3600000, 167);
+  assert.equal((D.zonedMidnight('2024-11-10') - D.zonedMidnight('2024-11-03')) / 3600000, 169);
+  const spring = visit(1, '2024-03-10', { scheduledStartDate: '2024-03-10T01:00:00-05:00', scheduledEndDate: '2024-03-10T04:00:00-04:00' });
+  const fall = visit(1, '2024-11-03', { scheduledStartDate: '2024-11-03T01:00:00-04:00', scheduledEndDate: '2024-11-03T02:00:00-05:00' });
+  assert.equal(D.calculateSchedulingDefaults([spring], [schedule(1)], '2024-03-10').metrics.billable.value, 2);
+  assert.equal(D.calculateSchedulingDefaults([fall], [schedule(1)], '2024-11-03').metrics.billable.value, 2);
+});
+test('unavailable historical flags withhold hours but preserve complete dated-visit census counts', () => {
+  const result = D.calculateSchedulingDefaults([visit(1)], [], '2024-04-07');
+  assert.equal(result.metrics.billable.blocked, true); assert.equal(result.metrics.payroll.blocked, true);
+  assert.equal(result.metrics.census.blocked, false); assert.equal(result.metrics['active-caregivers'].blocked, false);
+  const noPayFlag = D.calculateSchedulingDefaults([visit(1)], [{ scheduleId: 1, type: 'Hourly', doNotBill: false }], '2024-04-07');
+  assert.equal(noPayFlag.metrics.billable.blocked, false); assert.equal(noPayFlag.metrics.payroll.blocked, true);
+});
+test('daily/fixed visits, conflicting duplicates, and malformed timestamps cannot produce apparent hour defaults', () => {
+  const daily = D.calculateSchedulingDefaults([visit(1, '2024-04-08', { type: 'Daily' })], [schedule(1, false, false, 'Daily')], '2024-04-07');
+  assert.equal(daily.metrics.billable.blocked, true); assert.equal(daily.metrics.census.value, 1);
+  const row = visit(1), conflict = D.calculateSchedulingDefaults([row, { ...row, caregiverId: 10 }], [schedule(1)], '2024-04-07');
+  assert.ok(Object.values(conflict.metrics).every(m => m.blocked));
+  for (const value of ['2024-04-08T09:00:00', '2024-02-30T09:00:00-05:00']) assert.ok(Object.values(D.calculateSchedulingDefaults([{ ...row, scheduledStartDate: value }], [schedule(1)], '2024-04-07').metrics).every(m => m.blocked));
+});
+test('a week without visits has explicit zero counts and hours, with no assumed eligible population', () => {
+  const result = D.calculateSchedulingDefaults([], [], '2024-04-07');
+  assert.ok(Object.values(result.metrics).every(m => m.value === 0 && !m.blocked));
+  assert.equal(D.visitScheduleId('v=4:s=123:d=2024-04-07'), '123'); assert.equal(D.visitScheduleId('v=4:d=2024-04-07'), null);
+});

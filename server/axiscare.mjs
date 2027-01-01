@@ -1,12 +1,12 @@
-import { calculateRecruitingDefaults, calculateWeeklyHiringDefaults, calculateHiring, periodEnd, weekStart, monthEnd, monthStart, today, validCalendarDate } from '../public/domain.js';
+import { calculateRecruitingDefaults, calculateWeeklyHiringDefaults, calculateHiring, calculateTimeToHire, periodEnd, weekStart, monthEnd, monthStart, today, validCalendarDate } from '../public/domain.js';
 export class AxisCareError extends Error {
   constructor(message, status = 502) { super(message); this.status = status; }
 }
 export function axisCareConfigured(env) {
   return /^\d{1,12}$/.test(env.AXISCARE_SITE_NUMBER || '') && Boolean(env.AXISCARE_API_TOKEN?.trim());
 }
-export const retentionCacheKey = (env, month) => `retention-defaults/with-sources-v2/${env.AXISCARE_SITE_NUMBER}/${env.AXISCARE_API_VERSION || '2026-02-06'}/${month}`;
-export const hiringCacheKey = (env, start, end, cadence = 'range') => `hiring-defaults/v1/${env.AXISCARE_SITE_NUMBER}/${env.AXISCARE_API_VERSION || '2026-02-06'}/${cadence}/${start}/${end}`;
+export const retentionCacheKey = (env, month) => `retention-defaults/with-dates-v3/${env.AXISCARE_SITE_NUMBER}/${env.AXISCARE_API_VERSION || '2026-02-06'}/${month}`;
+export const hiringCacheKey = (env, start, end, cadence = 'range') => `hiring-defaults/v2/${env.AXISCARE_SITE_NUMBER}/${env.AXISCARE_API_VERSION || '2026-02-06'}/${cadence}/${start}/${end}`;
 const freshCache = (data, ttl) => Number.isFinite(Date.parse(data?.calculatedAt)) && Date.parse(data.calculatedAt) <= Date.now() && Date.now() - Date.parse(data.calculatedAt) < ttl;
 export async function fetchCaregivers(env, fetchImpl = fetch) {
   const origin = `https://${env.AXISCARE_SITE_NUMBER}.axiscare.com`;
@@ -30,7 +30,7 @@ export async function fetchCaregivers(env, fetchImpl = fetch) {
     // contact details, and payroll data. Only aggregate labels/counts are cached.
     for (const c of body.results.caregivers) {
       if (c?.id == null || typeof c !== 'object') throw new AxisCareError('AxisCare returned a caregiver without an identifier. No defaults were applied.');
-      caregivers.push({ id: c.id, hireDate: c.hireDate, terminationDate: c.terminationDate, status: { label: c.status?.label }, referredBy: c.referredBy ? { name: c.referredBy.name, type: c.referredBy.type } : null });
+      caregivers.push({ id: c.id, hireDate: c.hireDate, interviewDate: c.interviewDate, startDate: c.startDate, terminationDate: c.terminationDate, status: { label: c.status?.label }, referredBy: c.referredBy ? { name: c.referredBy.name, type: c.referredBy.type } : null });
     }
     const following = body.results.nextPage;
     if (following !== null && typeof following !== 'string') throw new AxisCareError('AxisCare pagination was incomplete. No partial defaults were applied.');
@@ -44,7 +44,7 @@ export async function getRetentionDefaults({ store, env, month, refresh = false,
   if (!axisCareConfigured(env)) return { configured: false, message: 'Automatic retention is not connected. Set AXISCARE_SITE_NUMBER and AXISCARE_API_TOKEN in Netlify, then redeploy. You can still enter counts manually.' };
   const key = retentionCacheKey(env, month), existing = await store.getWithMetadata(key, { type: 'json' });
   const cached = existing?.data;
-  if (!refresh && cached?.payloadVersion === 2 && cached.hiring && cached.method === 'formal-termination-v1' && Number.isFinite(Date.parse(cached.calculatedAt)) && Date.now() - Date.parse(cached.calculatedAt) < 6 * 60 * 60 * 1000 && Date.parse(cached.calculatedAt) <= Date.now()) return { ...cached, cached: true };
+  if (!refresh && cached?.payloadVersion === 3 && cached.hiring && cached.timeToHire && cached.method === 'formal-termination-v1' && freshCache(cached, 6 * 60 * 60 * 1000)) return { ...cached, cached: true };
   const caregivers = await fetchCaregivers(env, fetchImpl);
   let calculation;
   try { calculation = calculateRecruitingDefaults(caregivers, month); } catch { throw new AxisCareError('AxisCare contains conflicting employment dates. Review rehire records or enter counts manually.'); }
@@ -58,11 +58,11 @@ export async function getHiringDefaults({ store, env, start, end, cadence = 'ran
   if (!axisCareConfigured(env)) return { configured: false, message: 'AxisCare is not connected. Enter counts manually or connect AXISCARE_SITE_NUMBER and AXISCARE_API_TOKEN in Netlify.' };
   const key = hiringCacheKey(env, start, end, cadence), existing = await store.getWithMetadata(key, { type: 'json' });
   const cached = existing?.data, ttl = end === today() ? 15 * 60 * 1000 : 6 * 60 * 60 * 1000;
-  if (!refresh && cached?.payloadVersion === 1 && cached.cadence === cadence && cached.start === start && cached.end === end && cached.hiring && cached.method === 'hire-date-referrals-v1' && freshCache(cached, ttl)) return { ...cached, cached: true };
+  if (!refresh && cached?.payloadVersion === 2 && cached.timeToHire && cached.cadence === cadence && cached.start === start && cached.end === end && cached.hiring && cached.method === 'hire-date-referrals-v1' && freshCache(cached, ttl)) return { ...cached, cached: true };
   const caregivers = await fetchCaregivers(env, fetchImpl);
   let calculation;
   try {
-    calculation = cadence === 'weekly' ? calculateWeeklyHiringDefaults(caregivers, start) : { payloadVersion: 1, cadence, start, end, method: 'hire-date-referrals-v1', metrics: {}, hiring: calculateHiring(caregivers, { start, end }) };
+    calculation = cadence === 'weekly' ? calculateWeeklyHiringDefaults(caregivers, start) : { payloadVersion: 2, cadence, start, end, method: 'hire-date-referrals-v1', metrics: {}, hiring: calculateHiring(caregivers, { start, end }), timeToHire: calculateTimeToHire(caregivers, { start, end }) };
   } catch { throw new AxisCareError('AxisCare contains conflicting hiring records. Review the records or enter counts manually.'); }
   const result = { ...calculation, configured: true, source: 'AxisCare', calculatedAt: new Date().toISOString() };
   await store.setJSON(key, result); // Aggregate counts only; no caregiver rows are persisted.

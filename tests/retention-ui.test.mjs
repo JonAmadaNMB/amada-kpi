@@ -12,6 +12,8 @@ async function fixture(fetchImpl) {
   const nodes = new Map(), fields = new Map(), listeners = new Map();
   const input = initial => { let value = String(initial); return { get value() { return value; }, set value(next) { value = String(next); } }; };
   for (const id of D.RETENTION_IDS) for (const suffix of ['numerator', 'denominator']) fields.set(id + '__' + suffix, input(''));
+  for (const id of ['time-to-hire', 'time-to-hire-weekly']) for (const suffix of ['numerator', 'denominator']) fields.set(id + '__' + suffix, input(''));
+  for (const id of D.SCHEDULING_IDS) fields.set(id + '__value', input(''));
   fields.set('hired__value', input('')); fields.set('hired-weekly__value', input('')); fields.set('engagement__value', input('')); fields.set('notes', input(''));
   const node = selector => { if (!nodes.has(selector)) nodes.set(selector, { innerHTML: '', value: '', textContent: '', isConnected: true, classList: { add() {}, remove() {} }, focus() {} }); return nodes.get(selector); };
   let sourceRows = [];
@@ -26,7 +28,7 @@ async function fixture(fetchImpl) {
   const document = { querySelector: node, querySelectorAll: selector => /^\.source-rows\[data-metric="sources(?:-weekly)?"\] \.source-row$/.test(selector) ? sourceRows : [], addEventListener: (type, fn) => listeners.set(type, fn), body: node('body'), activeElement: node('active') };
   const context = vm.createContext({ D, BRAND_LOGO: '/amada-logo-placeholder.svg', document, localStorage: { getItem: () => null, setItem() {} }, URLSearchParams, location: { search: '?demo=1' }, crypto: webcrypto, structuredClone, console, fetch: fetchImpl, setTimeout: () => 0, clearTimeout() {}, window: { addEventListener() {} } });
   const app = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*;\n/gm, '');
-  vm.runInContext(app + '\nglobalThis.ui = { state, entryView, loadRetentionDefaults, getEntryDraft, currentSourceRows, dashboard, loadDashboardSources, sourcesChart };', context);
+  vm.runInContext(app + '\nglobalThis.ui = { state, entryView, loadRetentionDefaults, getEntryDraft, currentSourceRows, dashboard, loadDashboardSources, sourcesChart, loadSchedulingDefaults, updateDynamicGoals, entryWeeklyAverages };', context);
   const ui = context.ui;
   Object.assign(ui.state, { demo: false, tab: 'entry', entryRole: 'recruiting', cadence: 'monthly', entryStart: '2024-04-01', dirty: false });
   return { ui, node, fields, listeners, setSourceRows };
@@ -189,4 +191,71 @@ test('saved-report fallback uses one cadence and never adds overlapping weekly a
   f.ui.state.range = { start: '2024-04-07', end: '2024-04-13' };
   html = f.ui.sourcesChart();
   assert.match(html, /<strong>3<\/strong>/); assert.match(html, /Saved weekly reports/);
+});
+const scheduleDefaults = (start = '2024-04-07') => ({ ...D.calculateSchedulingDefaults([{ id: 's=1:d=2024-04-08', clientId: 10, caregiverId: 20, scheduledStartDate: '2024-04-08T09:00:00-04:00', scheduledEndDate: '2024-04-08T17:00:00-04:00', type: 'Hourly', removed: false }], [{ scheduleId: 1, type: 'Hourly', doNotBill: false, doNotPay: false }], start), configured: true, source: 'AxisCare', calculatedAt: new Date().toISOString() });
+test('time-to-hire defaults prefill numerator and denominator without replacing partial manual input', async () => {
+  const calculated = D.calculateTimeToHire([{ id: 1, hireDate: '2024-04-07', interviewDate: '2024-04-01', startDate: '2024-04-10' }], { start: '2024-04-01', end: '2024-04-30' });
+  const f = await fixture(async () => new Response(JSON.stringify({ ...withHiring('2024-04'), timeToHire: calculated })));
+  f.ui.entryView(); await settle();
+  assert.equal(f.fields.get('time-to-hire__numerator').value, '9'); assert.equal(f.fields.get('time-to-hire__denominator').value, '1');
+  assert.match(f.node('#calculated-info-time-to-hire').innerHTML, /9 days/);
+  f.fields.get('time-to-hire__numerator').value = '0'; f.fields.get('time-to-hire__denominator').value = '';
+  await f.ui.loadRetentionDefaults({ refresh: true });
+  assert.equal(f.fields.get('time-to-hire__numerator').value, '0'); assert.equal(f.fields.get('time-to-hire__denominator').value, '');
+});
+test('weekly time-to-hire uses its own editable field and keeps incomplete calculations blank', async () => {
+  const result = weeklyDefaults(); result.timeToHire = { numerator: 20, denominator: 2, blocked: false, reasons: [] };
+  const f = await fixture(async () => new Response(JSON.stringify(result)));
+  Object.assign(f.ui.state, { cadence: 'weekly', entryStart: '2024-04-07' }); f.ui.entryView(); await settle();
+  assert.equal(f.fields.get('time-to-hire-weekly__numerator').value, '20'); assert.equal(f.fields.get('time-to-hire__numerator').value, '');
+  result.timeToHire = { numerator: 9, denominator: 1, blocked: true, reasons: ['Interview date missing.'] };
+  f.fields.get('time-to-hire-weekly__numerator').value = ''; f.fields.get('time-to-hire-weekly__denominator').value = '';
+  await f.ui.loadRetentionDefaults({ refresh: true });
+  assert.equal(f.fields.get('time-to-hire-weekly__numerator').value, '');
+  assert.match(f.node('#calculated-info-time-to-hire-weekly').innerHTML, /Interview date missing/);
+});
+test('scheduler entry prefills hours and people counts and updates the caregiver goal from same-week census', async () => {
+  let path;
+  const f = await fixture(async url => { path = url; return new Response(JSON.stringify(scheduleDefaults())); });
+  Object.assign(f.ui.state, { entryRole: 'scheduling', cadence: 'weekly', entryStart: '2024-04-07' });
+  f.ui.entryView(); await settle();
+  assert.equal(path, '/api/scheduling?start=2024-04-07');
+  assert.equal(f.fields.get('billable__value').value, '8'); assert.equal(f.fields.get('payroll__value').value, '8');
+  assert.equal(f.fields.get('census__value').value, '1'); assert.equal(f.fields.get('active-caregivers__value').value, '1');
+  assert.match(f.node('#field-goal-active-caregivers').textContent, /Equal 1 clients/);
+  assert.doesNotThrow(() => D.validateEntry(f.ui.getEntryDraft(), D.defaultConfig(), '2025-01-01'));
+  f.fields.get('census__value').value = '25';
+  f.listeners.get('input')({ target: { closest: selector => selector === '#entry-form' ? f.node('#entry-form') : { dataset: { kpi: 'census' } } } });
+  assert.match(f.node('#field-goal-active-caregivers').textContent, /Equal 25 clients/);
+});
+test('scheduler prefill preserves zeroes, edits during requests, and fields blocked by missing flags', async () => {
+  let resolve;
+  const f = await fixture(() => new Promise(r => { resolve = r; }));
+  Object.assign(f.ui.state, { entryRole: 'scheduling', cadence: 'weekly', entryStart: '2024-04-07' });
+  f.fields.get('payroll__value').value = '0';
+  f.ui.entryView();
+  f.listeners.get('input')({ target: { closest: selector => selector === '#entry-form' ? f.node('#entry-form') : { dataset: { kpi: 'active-caregivers' } } } });
+  const calculated = scheduleDefaults(); calculated.metrics.billable.blocked = true; calculated.metrics.billable.reasons = ['Historical flags unavailable.'];
+  resolve(new Response(JSON.stringify(calculated))); await settle();
+  assert.equal(f.fields.get('payroll__value').value, '0'); assert.equal(f.fields.get('active-caregivers__value').value, '');
+  assert.equal(f.fields.get('billable__value').value, ''); assert.equal(f.fields.get('census__value').value, '1');
+  assert.match(f.node('#calculated-info-billable').innerHTML, /Historical flags/);
+});
+test('a scheduler response for a different week cannot overwrite the current report', async () => {
+  const pending = [];
+  const f = await fixture(() => new Promise(resolve => pending.push(resolve)));
+  Object.assign(f.ui.state, { entryRole: 'scheduling', cadence: 'weekly', entryStart: '2024-04-07' }); f.ui.entryView();
+  f.ui.state.entryStart = '2024-04-14'; f.ui.entryView();
+  pending[0](new Response(JSON.stringify(scheduleDefaults()))); await settle(); assert.equal(f.fields.get('billable__value').value, '');
+  pending[1](new Response(JSON.stringify(scheduleDefaults('2024-04-14')))); await settle(); assert.equal(f.fields.get('billable__value').value, '0');
+});
+test('weekly hiring averages appear on KPI cards and in weekly entry context with fractional precision', async () => {
+  const f = await fixture(async () => new Response('{}'));
+  f.ui.state.range = { start: '2024-04-01', end: '2024-05-04' };
+  f.ui.state.data.entries = Object.fromEntries([['2024-04-07', 6], ['2024-04-14', 0], ['2024-04-28', 2]].map(([start, value]) => ['recruiting/weekly/' + start, { values: { 'hired-weekly': { value } } }]));
+  Object.assign(f.ui.state, { tab: 'dashboard', role: 'recruiting' });
+  f.ui.dashboard();
+  assert.match(f.node('#main').innerHTML, /2.67 avg \/ week · 3 reported/);
+  Object.assign(f.ui.state, { tab: 'entry', cadence: 'weekly' });
+  assert.match(f.ui.entryWeeklyAverages(), /2.67 avg \/ week · 3 reported/);
 });
